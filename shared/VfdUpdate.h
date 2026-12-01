@@ -88,7 +88,7 @@ struct Release {
     juce::int64 assetSize = 0;
 
     bool isKnown() const { return isVersion(version); }
-    bool canInstall() const { return isKnown() && assetUrl.isNotEmpty(); }
+    bool canInstall() const { return isKnown() && assetName.isNotEmpty() && assetUrl.isNotEmpty() && sumsUrl.isNotEmpty(); }
 
     juce::var toVar() const
     {
@@ -324,6 +324,13 @@ public:
         return installer;
     }
 
+    /** Test hook: verify a local file against SHA256SUMS text without network access. */
+    bool verifyForTesting(const juce::File& file, const juce::String& sumsText,
+                          const juce::String& assetName, juce::String& error)
+    {
+        return verifyDownloadedFile(file, sumsText, assetName, error);
+    }
+
 private:
     enum class Job { automaticCheck, check, install };
 
@@ -407,7 +414,19 @@ private:
     /** Downloads and verifies the installer; on the Mac it is unzipped first. */
     juce::File prepare(const Release& target, juce::String& error)
     {
-        if (! target.canInstall()) { error = "This release has no installer for this computer."; return {}; }
+        if (! target.isKnown() || target.assetName.isEmpty() || target.assetUrl.isEmpty()
+            || ! isInstallerAsset(target.assetName, thisPlatform())) {
+            error = "This release has no installer for this computer.";
+            return {};
+        }
+        if (target.sumsUrl.isEmpty()) {
+            error = "This release has no checksums, so the installer wasn't opened.";
+            return {};
+        }
+        if (! target.assetUrl.startsWith(downloadPrefix()) || ! target.sumsUrl.startsWith(downloadPrefix())) {
+            error = "This release's files don't come from Vivid Fever Dreams on GitHub.";
+            return {};
+        }
         const auto root = updatesFolder();
         // Earlier downloads are ours to replace.
         for (const auto& old : root.findChildFiles(juce::File::findDirectories, false))
@@ -431,24 +450,46 @@ private:
             if (out.getStatus().failed()) { error = "Couldn't save the download: " + out.getStatus().getErrorMessage(); return {}; }
         }
         if ((target.assetSize > 0 && partial.getSize() != target.assetSize) || ! partial.moveFileTo(download)) {
+            partial.deleteFile();
+            download.deleteFile();
             error = "The download was incomplete.";
             return {};
         }
 
         setStatus(Stage::verifying, "Checking the download...");
-        if (target.sumsUrl.isNotEmpty()) {
-            juce::MemoryOutputStream sums;
-            juce::String reason;
-            if (! fetch(target.sumsUrl, {}, sums, 1 << 20, 0, false, reason)) { error = "Couldn't read the release's checksums (" + reason + ")."; return {}; }
-            const auto expected = listedChecksum(sums.toString(), target.assetName);
-            if (expected.isEmpty()) { error = "The release's checksums don't list " + target.assetName + "."; return {}; }
-            if (sha256(download) != expected) { error = "The download doesn't match the release's checksum, so it wasn't opened."; return {}; }
+        juce::MemoryOutputStream sums;
+        juce::String reason;
+        if (! fetch(target.sumsUrl, {}, sums, 1 << 20, 0, false, reason)) {
+            download.deleteFile();
+            error = "Couldn't read the release's checksums (" + reason + ").";
+            return {};
+        }
+        if (! verifyDownloadedFile(download, sums.toString(), target.assetName, error)) {
+            download.deleteFile();
+            return {};
         }
        #if JUCE_MAC
         return unpackMacInstaller(download, folder, error);
        #else
         return download;
        #endif
+    }
+
+    /** Verifies `file` against its SHA-256 entry in `sumsText`; fails closed if missing or mismatched. */
+    bool verifyDownloadedFile(const juce::File& file, const juce::String& sumsText,
+                              const juce::String& assetName, juce::String& error)
+    {
+        const auto expected = listedChecksum(sumsText, assetName);
+        if (expected.isEmpty()) {
+            error = "The release's checksums don't list " + assetName + ".";
+            return false;
+        }
+        const auto actual = sha256(file);
+        if (actual.isEmpty() || actual != expected) {
+            error = "The download doesn't match the release's checksum, so it wasn't opened.";
+            return false;
+        }
+        return true;
     }
 
    #if JUCE_MAC

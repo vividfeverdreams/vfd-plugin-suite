@@ -106,12 +106,69 @@ void testLogic()
     generator.fillBitsRandomly(random.getData(), random.getSize());
     const auto file = juce::File::createTempFile("vfd-sha");
     file.replaceWithData(random.getData(), random.getSize());
+    juce::String reference;
+   #if JUCE_WINDOWS
+    juce::ChildProcess certutil;
+    if (certutil.start(juce::StringArray { "certutil", "-hashfile", file.getFullPathName(), "SHA256" })) {
+        const auto lines = juce::StringArray::fromLines(certutil.readAllProcessOutput());
+        for (auto line : lines) {
+            line = line.trim().removeCharacters(" ").toLowerCase();
+            if (line.length() == 64 && line.containsOnly("0123456789abcdef")) { reference = line; break; }
+        }
+    }
+   #else
     juce::ChildProcess shasum;
     shasum.start(juce::StringArray { "/usr/bin/shasum", "-a", "256", file.getFullPathName() });
-    const auto reference = shasum.readAllProcessOutput().upToFirstOccurrenceOf(" ", false, false).trim();
+    reference = shasum.readAllProcessOutput().upToFirstOccurrenceOf(" ", false, false).trim();
+   #endif
     check(reference.length() == 64 && hashOf(random.getData(), random.getSize(), 65536) == reference
               && hashOf(random.getData(), random.getSize(), 1) == reference,
-          "SHA-256 agrees with shasum");
+          "SHA-256 agrees with platform sha256 tool");
+
+    // F-32: releases without SHA256SUMS.txt or with invalid/missing checksums must never be installable.
+    const juce::String noSumsJson = "{\"tag_name\":\"v9.9.9\",\"html_url\":\"https://github.com/vividfeverdreams/vfd-plugin-suite/releases/tag/v9.9.9\","
+                                    "\"draft\":false,\"prerelease\":false,\"assets\":["
+                                    "{\"name\":\"Vivid-Fever-Dreams-Suite-v9.9.9-Beta-Install.zip\",\"size\":100,\"browser_download_url\":\"" + base + "Vivid-Fever-Dreams-Suite-v9.9.9-Beta-Install.zip\"},"
+                                    "{\"name\":\"Vivid-Fever-Dreams-Suite-v9.9.9-Beta-Windows-Setup.exe\",\"size\":32,\"browser_download_url\":\"" + base + "Vivid-Fever-Dreams-Suite-v9.9.9-Beta-Windows-Setup.exe\"}]}";
+    const auto winNoSums = parseRelease(juce::JSON::parse(noSumsJson), Platform::windows);
+    const auto macNoSums = parseRelease(juce::JSON::parse(noSumsJson), Platform::mac);
+    check(winNoSums.isKnown() && winNoSums.sumsUrl.isEmpty() && ! winNoSums.canInstall(),
+          "Windows release without SHA256SUMS.txt cannot be installed automatically");
+    check(macNoSums.isKnown() && macNoSums.sumsUrl.isEmpty() && ! macNoSums.canInstall(),
+          "Mac release without SHA256SUMS.txt cannot be installed automatically");
+    auto tamperedSums = local.toVar();
+    tamperedSums.getDynamicObject()->setProperty("sumsUrl", "https://example.com/SHA256SUMS.txt");
+    check(! Release::fromVar(tamperedSums).canInstall(), "a cache file with foreign sumsUrl cannot install");
+    auto clearedSums = local.toVar();
+    clearedSums.getDynamicObject()->setProperty("sumsUrl", "");
+    check(! Release::fromVar(clearedSums).canInstall(), "a cache file with empty sumsUrl cannot install");
+
+    juce::SharedResourcePointer<Service> service;
+    {
+        auto noSumsRelease = parseRelease(juce::JSON::parse(noSumsJson), thisPlatform());
+        juce::String prepError;
+        const auto prepared = service->prepareForTesting(noSumsRelease, prepError);
+        check(prepared == juce::File() && prepError.isNotEmpty(),
+              "prepare refuses to download/launch an installer when SHA256SUMS.txt is absent");
+    }
+    {
+        const juce::String name = "Vivid-Fever-Dreams-Suite-v9.9.9-Beta-Windows-Setup.exe";
+        const juce::String goodSums = reference + "  " + name + "\n";
+        const juce::String badSums = "0000000000000000000000000000000000000000000000000000000000000000  " + name + "\n";
+        const juce::String otherSums = reference + "  Other-Setup.exe\n";
+        juce::String verifyErr;
+        check(service->verifyForTesting(file, goodSums, name, verifyErr) && verifyErr.isEmpty(),
+              "verifyDownloadedFile accepts matching SHA-256");
+        verifyErr = {};
+        check(! service->verifyForTesting(file, badSums, name, verifyErr) && verifyErr.contains("checksum"),
+              "verifyDownloadedFile rejects mismatched SHA-256");
+        verifyErr = {};
+        check(! service->verifyForTesting(file, otherSums, name, verifyErr) && verifyErr.contains("checksums"),
+              "verifyDownloadedFile rejects SHA256SUMS.txt missing target asset");
+        verifyErr = {};
+        check(! service->verifyForTesting(file, {}, name, verifyErr) && verifyErr.isNotEmpty(),
+              "verifyDownloadedFile rejects empty SHA256SUMS.txt");
+    }
     file.deleteFile();
 }
 
