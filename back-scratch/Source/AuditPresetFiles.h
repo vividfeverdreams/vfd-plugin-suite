@@ -11,18 +11,25 @@ inline juce::MemoryBlock presetBytes(const juce::XmlElement* xml) {
     if (xml) bytes.writeText(xml->toString(), false, false, "\r\n");
     return bytes.getMemoryBlock();
 }
+inline juce::File fromFilesystemPath(const std::filesystem::path& path) {
+   #if defined(_WIN32)
+    return juce::File(juce::String(path.wstring().c_str()));
+   #else
+    return juce::File(juce::String::fromUTF8(path.string().c_str()));
+   #endif
+}
 inline bool validUserFolder(const juce::File& root, const juce::String& relative) {
     const auto clean = relative.trim();
     if (juce::File::isAbsolutePath(clean) || clean.containsAnyOf(":\\")) return false;
     for (const auto& part : juce::StringArray::fromTokens(clean, "/", ""))
         if (part == "." || part == ".." || part != juce::File::createLegalFileName(part)) return false;
     std::error_code error;
-    const auto canonicalRoot = std::filesystem::weakly_canonical(root.getFullPathName().toStdString(), error);
+    const auto canonicalRoot = std::filesystem::weakly_canonical(vfd::ui::detail::toFilesystemPath(root), error);
     if (error) return false;
     const auto target = clean.isEmpty() ? root : root.getChildFile(clean);
-    const auto canonicalTarget = std::filesystem::weakly_canonical(target.getFullPathName().toStdString(), error);
+    const auto canonicalTarget = std::filesystem::weakly_canonical(vfd::ui::detail::toFilesystemPath(target), error);
     if (error) return false;
-    const auto rootFile = juce::File(canonicalRoot.string()), targetFile = juce::File(canonicalTarget.string());
+    const auto rootFile = fromFilesystemPath(canonicalRoot), targetFile = fromFilesystemPath(canonicalTarget);
     return targetFile == rootFile || targetFile.isAChildOf(rootFile);
 }
 inline vfd::ui::SaveBackend presetBackend(const juce::File& root, const juce::String& relative,

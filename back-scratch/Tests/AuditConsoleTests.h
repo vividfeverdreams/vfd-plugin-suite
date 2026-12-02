@@ -109,7 +109,8 @@ inline int runLogic(const juce::File& destination) {
     check(root.createDirectory().wasOk(), "create USER root");
     const auto outside = scratch.getChildFile("outside"); outside.createDirectory();
     std::error_code symlinkError;
-    std::filesystem::create_directory_symlink(outside.getFullPathName().toStdString(), root.getChildFile("link").getFullPathName().toStdString(), symlinkError);
+    std::filesystem::create_directory_symlink(vfd::ui::detail::toFilesystemPath(outside),
+                                              vfd::ui::detail::toFilesystemPath(root.getChildFile("link")), symlinkError);
     check(!symlinkError && !auditUi::validUserFolder(root, "link/escape"), "symlink cannot escape USER root");
     BackScratchProcessor p;
     p.randomizePattern();
@@ -152,6 +153,39 @@ inline int runLogic(const juce::File& destination) {
     juce::MemoryBlock parametersAfter;for(auto* v:p.getParameters()){auto f=v->getValue();parametersAfter.append(&f,sizeof f);}
     check(parametersAfter==parametersBefore,"save completion never edits audio parameters");
     check(before.isNotEmpty(),"generated roll had a name");
+
+    // Non-ASCII (Japanese, Chinese, Korean + emoji) root, subfolder, and preset name round-trip.
+    {
+        const auto uniRoot = scratch.getChildFile(juce::String::fromUTF8(
+            "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E_\xE4\xB8\xAD\xE6\x96\x87_\xED\x95\x9C\xEA\xB5\xAD\xEC\x96\xB4_\xF0\x9F\x8E\xB5\xF0\x9F\x94\xA5"));
+        const auto uniFolder = juce::String::fromUTF8(
+            "\xE6\x97\xA5\xE6\x9C\xAC/\xE4\xB8\xAD\xE6\x96\x87_\xED\x95\x9C\xEA\xB5\xAD\xEC\x96\xB4_\xF0\x9F\x8E\xB5");
+        const auto uniName = juce::String::fromUTF8(
+            "\xE3\x82\xB9\xE3\x82\xAF\xE3\x83\xA9\xE3\x83\x83\xE3\x83\x81_\xE9\x9F\xB3\xE8\x89\xB2_\xEC\x8A\xA4\xED\x81\xAC\xEB\x9E\x98\xEC\xB9\x98_\xF0\x9F\x94\xA5");
+        check(uniRoot.createDirectory().wasOk(), "create Unicode USER root");
+        check(auditUi::validUserFolder(uniRoot, uniFolder), "Unicode nested USER subfolder accepted");
+        check(!auditUi::validUserFolder(uniRoot, "../escape"), "escaping relative path rejected under Unicode root");
+        auto uniBackend = auditUi::presetBackend(uniRoot, uniFolder, [&p](const juce::String& name) {
+            const auto data = p.presetXml(juce::File::createLegalFileName(name));
+            return auditUi::presetBytes(data.get());
+        });
+        vfd::ui::SaveFlow uniFlow;
+        uniFlow.name = uniName.toStdString();
+        uniFlow.submit(uniBackend);
+        check(uniFlow.stage == vfd::ui::SaveStage::saved, "Unicode preset saves cleanly");
+        const auto savedFile = auditUi::presetFile(uniRoot.getChildFile(uniFolder), uniName);
+        check(savedFile.existsAsFile(), "Unicode preset file exists on disk");
+        BackScratchProcessor reloaded;
+        check(reloaded.loadPreset(savedFile).wasOk(), "Unicode preset reloads cleanly");
+        check(reloaded.currentPresetName() == juce::File::createLegalFileName(uniName), "Unicode preset name preserved on reload");
+        vfd::ui::SaveFlow uniDup;
+        uniDup.name = uniName.toStdString();
+        uniDup.submit(uniBackend);
+        check(uniDup.stage == vfd::ui::SaveStage::collision, "Unicode duplicate triggers collision");
+        uniDup.choose(vfd::ui::CollisionChoice::copy, uniBackend);
+        check(uniDup.stage == vfd::ui::SaveStage::saved, "Unicode collision copy saves cleanly");
+        check(auditUi::presetFile(uniRoot.getChildFile(uniFolder), uniName + " 2").existsAsFile(), "Unicode copy file exists on disk");
+    }
     std::cout << "AuditLogic: " << count << " checks passed\n";
     return 0;
 }

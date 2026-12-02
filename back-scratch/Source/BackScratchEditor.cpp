@@ -44,11 +44,11 @@ std::vector<std::pair<juce::String, std::vector<juce::File>>> userPresetFolders(
         std::sort(presets.begin(), presets.end(), byName);
         if (!presets.isEmpty()) result.emplace_back(name, std::vector<juce::File>(presets.begin(), presets.end()));
     };
-    std::set<std::string> visited;
+    std::set<std::filesystem::path> visited;
     std::function<void(const juce::File&)> visit = [&](const juce::File& folder) {
         std::error_code error;
-        const auto canonical = std::filesystem::weakly_canonical(folder.getFullPathName().toStdString(), error);
-        if (error || !visited.insert(canonical.string()).second) return;
+        const auto canonical = std::filesystem::weakly_canonical(vfd::ui::detail::toFilesystemPath(folder), error);
+        if (error || !visited.insert(canonical).second) return;
         auto folders = folder.findChildFiles(juce::File::findDirectories, false);
         std::sort(folders.begin(), folders.end(), byName);
         for (const auto& child : folders) {
