@@ -303,6 +303,38 @@ public:
             expect(writePresetVerified(target,a,false).ok); expect(!writePresetVerified(target,b,false).ok);
             juce::MemoryBlock read; target.loadFileAsData(read); expect(read==a);
         }
+        beginTest("Non-ASCII (Japanese, Chinese, Korean + emoji) preset roots, folders and names save and reload");
+        {
+            SuiteTemp folder;
+            const auto uniRoot = folder.root.getChildFile(juce::String::fromUTF8(
+                "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E_\xE4\xB8\xAD\xE6\x96\x87_\xED\x95\x9C\xEA\xB5\xAD\xEC\x96\xB4_\xF0\x9F\x8E\xB5\xF0\x9F\x94\xA5"));
+            const auto uniFolder = juce::String::fromUTF8(
+                "\xE6\x97\xA5\xE6\x9C\xAC_\xE4\xB8\xAD\xE6\x96\x87_\xED\x95\x9C\xEA\xB5\xAD\xEC\x96\xB4_\xF0\x9F\x8E\xB5");
+            const auto uniName = juce::String::fromUTF8(
+                "\xE3\x83\xA8\xE3\x82\xA4_\xE9\x9F\xB3\xE8\x89\xB2_\xEB\xB2\xA0\xEC\x9D\xB4\xEC\x8A\xA4_\xF0\x9F\x94\xA5");
+            expect(uniRoot.createDirectory().wasOk());
+            YoiBoiProcessor p(uniRoot); auto cb = p.makeEditorCallbacks();
+            p.parameters().getParameter("mouth")->setValueNotifyingHost(.31f);
+            const auto editedSound = values(p);
+            auto backend = cb.presetSaveBackend(uniFolder);
+            SaveFlow first; first.name = uniName.toStdString(); first.submit(backend);
+            expect(first.stage == SaveStage::saved, first.reason);
+            const auto files = uniRoot.getChildFile(uniFolder).findChildFiles(juce::File::findFiles, false, "*.xml");
+            expectEquals(files.size(), 1);
+            SaveFlow dup; dup.name = uniName.toStdString(); dup.submit(backend);
+            expect(dup.stage == SaveStage::collision);
+            dup.choose(CollisionChoice::copy, backend);
+            expect(dup.stage == SaveStage::saved, dup.reason);
+            expectEquals(uniRoot.getChildFile(uniFolder).findChildFiles(juce::File::findFiles, false, "*.xml").size(), 2);
+            YoiBoiProcessor reopened(uniRoot); auto other = reopened.makeEditorCallbacks();
+            for (int i = 0; i < 6; ++i) other.setLock(i, false);
+            expect(other.userPresetFolders().contains(uniFolder));
+            bool found = false;
+            for (const auto& item : other.listPresets())
+                if (item.name == uniName && item.user) { other.loadPreset(item.id); found = true; }
+            expect(found);
+            expect(values(reopened) == editedSound);
+        }
         beginTest("All locks keep generation and factory/USER loads absolute, with no empty undo");
         {
             SuiteTemp folder; YoiBoiProcessor p(folder.root); auto cb=p.makeEditorCallbacks(); expect(cb.savePreset("Locked copy"));

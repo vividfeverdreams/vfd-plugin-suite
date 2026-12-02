@@ -1061,9 +1061,9 @@ vfd::ui::WriteResult YoiBoiProcessor::writePreset(const juce::String& name, cons
     const auto root = userPresetDirectory();
     const auto directory = folderName.isEmpty() ? root : root.getChildFile(folderName);
     std::error_code error;
-    const auto canonicalRoot = std::filesystem::weakly_canonical(root.getFullPathName().toStdString(), error);
+    const auto canonicalRoot = std::filesystem::weakly_canonical(vfd::ui::detail::toFilesystemPath(root), error);
     if (error) return fail("Couldn't resolve the presets folder. Check its permissions.");
-    const auto canonicalDirectory = std::filesystem::weakly_canonical(directory.getFullPathName().toStdString(), error);
+    const auto canonicalDirectory = std::filesystem::weakly_canonical(vfd::ui::detail::toFilesystemPath(directory), error);
     if (error) return fail("Couldn't resolve this folder. Check its permissions.");
     if (canonicalDirectory != canonicalRoot && canonicalDirectory.parent_path() != canonicalRoot)
         return fail("Choose a folder inside the presets folder.");
