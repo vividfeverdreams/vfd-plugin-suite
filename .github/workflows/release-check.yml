@@ -1,0 +1,148 @@
+# Verifies a GitHub release's SHA256SUMS.txt and downloadable assets. Read-only: never publishes,
+# uploads, or edits a release. The plug-in updater (shared/VfdUpdate.h) refuses any release without
+# SHA256SUMS.txt and a matching bare-name SHA-256, so this catches missing or stale checksums as soon
+# as a pre-release or release is published (or on demand via workflow_dispatch).
+name: Release check
+
+on:
+  release:
+    # `published` also runs when staging a pre-release; `released` runs when a pre-release is promoted.
+    types: [published, released]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to check (e.g. v1.6.5)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-check-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: true
+
+jobs:
+  sums:
+    name: Verify SHA256SUMS.txt
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check release assets and SHA256SUMS.txt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+
+          if [ -z "$TAG" ]; then
+            echo "::error::No release tag provided."
+            exit 1
+          fi
+
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets > "$work/release.json"
+
+          python3 - "$work/release.json" "$TAG" <<'PY'
+          import json, sys
+
+          assets = [a["name"] for a in json.load(open(sys.argv[1], encoding="utf-8")).get("assets", [])]
+          tag = sys.argv[2]
+          if "SHA256SUMS.txt" not in assets:
+              print(f"::error::Release {tag} is missing SHA256SUMS.txt")
+              sys.exit(1)
+          PY
+
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" --dir "$work" -p 'SHA256SUMS.txt'
+
+          python3 - "$work/release.json" "$work/SHA256SUMS.txt" "$work/download.list" "$TAG" <<'PY'
+          import json, re, sys
+          from pathlib import Path
+
+          assets = [a["name"] for a in json.load(open(sys.argv[1], encoding="utf-8")).get("assets", [])]
+          asset_set = set(assets)
+          raw = Path(sys.argv[2]).read_bytes()
+          download_list = Path(sys.argv[3])
+          tag = sys.argv[4]
+
+          errors = []
+          def fail(msg):
+              print(f"::error::{msg}")
+              errors.append(msg)
+
+          if raw.startswith(b"\xef\xbb\xbf"):
+              fail("SHA256SUMS.txt has a UTF-8 BOM; save without BOM so sha256sum -c works.")
+          if b"\r" in raw:
+              fail("SHA256SUMS.txt uses CRLF line endings; use LF so sha256sum -c works.")
+          try:
+              text = raw.decode("utf-8")
+          except UnicodeDecodeError as exc:
+              fail(f"SHA256SUMS.txt is not valid UTF-8: {exc}")
+              sys.exit(1)
+
+          # Matches both shared/VfdUpdate.h::listedChecksum() and GNU sha256sum -c --strict:
+          # "<64-hex>  <bare filename>" or "<64-hex> *<bare filename>" (no path prefixes, tabs, or blank lines).
+          line_re = re.compile(r"^([0-9a-fA-F]{64}) ([ *])([^\s/\\][^/\\]*)$")
+          listed = {}
+          for lineno, line in enumerate(text.splitlines(), 1):
+              m = line_re.fullmatch(line)
+              if not m or m.group(3).endswith(" "):
+                  fail(f"SHA256SUMS.txt line {lineno} must be '<64-hex>  <bare filename>' (no path prefix, tab, or blank line): {line!r}")
+                  continue
+              digest, _, name = m.groups()
+              if name == "SHA256SUMS.txt":
+                  fail(f"SHA256SUMS.txt must not list itself (line {lineno})")
+                  continue
+              if any(ch in name for ch in "*?[]") or name.startswith(".") or name.startswith("-"):
+                  fail(f"SHA256SUMS.txt line {lineno} has an unexpected filename: {name}")
+                  continue
+              if name in listed:
+                  fail(f"SHA256SUMS.txt lists {name} more than once (line {lineno})")
+                  continue
+              listed[name] = digest.lower()
+
+          if not listed:
+              fail("SHA256SUMS.txt has no checksum entries.")
+
+          # Required platform packages (matches shared/VfdUpdate.h::isInstallerAsset and shared/README.md).
+          required = [
+              ("Apple Silicon Mac installer (*-Install.zip)",
+               lambda n: n.lower().endswith("-install.zip") and "windows" not in n.lower()),
+              ("Intel Mac installer (*-Intel-Mac.zip)",
+               lambda n: n.lower().endswith("-intel-mac.zip")),
+              ("Windows installer (*-Setup.exe)",
+               lambda n: n.lower().endswith("-setup.exe")),
+              ("Linux tarball (*-Linux-x64.tar.gz)",
+               lambda n: n.lower().endswith("-linux-x64.tar.gz")),
+          ]
+          for label, pred in required:
+              if not any(pred(n) for n in assets):
+                  fail(f"Release {tag} is missing {label}")
+
+          # Every downloadable archive/installer attached to the release must be listed in SHA256SUMS.txt.
+          archive_suffixes = (".zip", ".exe", ".tar.gz", ".tgz", ".dmg", ".pkg", ".msi")
+          for n in sorted(asset_set):
+              if n.lower().endswith(archive_suffixes) and n not in listed:
+                  fail(f"SHA256SUMS.txt does not list attached asset {n}")
+
+          # Every entry in SHA256SUMS.txt must correspond to an attached release asset.
+          for n in listed:
+              if n not in asset_set:
+                  fail(f"SHA256SUMS.txt lists {n}, which is not attached to release {tag}")
+
+          if errors:
+              sys.exit(1)
+
+          download_list.write_text("\n".join(listed.keys()) + "\n", encoding="utf-8", newline="\n")
+          print(f"SHA256SUMS.txt lists {len(listed)} release asset(s); downloading to verify hashes...")
+          PY
+
+          patterns=()
+          while IFS= read -r asset; do
+            patterns+=(-p "$asset")
+          done < "$work/download.list"
+
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" --dir "$work" "${patterns[@]}"
+          (cd "$work" && sha256sum -c --strict SHA256SUMS.txt)
