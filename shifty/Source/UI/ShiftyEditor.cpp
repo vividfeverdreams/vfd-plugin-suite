@@ -1561,7 +1561,7 @@ void ShiftyEditor::drawMotionScreen(juce::Graphics& g) {
     juce::String headline;
     if (motionTab == MotionTab::lfo) {
         const int target = engine == EngineMode::talk ? juce::roundToInt(valueOf("motionTarget")) : 0;
-        headline = isOn("motionEnable") ? juce::String::fromUTF8(target == 0 ? "LFO → SHIFT" : target == 1 ? "LFO → VOWEL" : "LFO → BOTH")
+        headline = isOn("motionEnable") ? (target == 0 ? juce::String::fromUTF8("LFO → SHIFT") : target == 1 ? juce::String::fromUTF8("LFO → VOWEL") : juce::String::fromUTF8("LFO → BOTH"))
                                         : juce::String("MOTION IS OFF");
     } else if (motionTab == MotionTab::envelope) {
         headline = engine == EngineMode::talk ? "LEVEL MOVES THE VOWEL" : "LEVEL MOVES SHIFT";
