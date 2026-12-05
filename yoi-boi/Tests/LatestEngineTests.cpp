@@ -677,6 +677,8 @@ public:
             restored.setStateInformation (data.getData(), static_cast<int> (data.getSize()));
             expectEquals (restored.makeEditorCallbacks().editorZoom(), 90);
             std::unique_ptr<juce::AudioProcessorEditor> editor (restored.createEditor());
+            expect (editor != nullptr, "The processor creates an editor");
+            if (editor == nullptr) return;
             expectEquals (editor->getWidth(), 1055 * 90 / 100);
             expectEquals (editor->getHeight(), 717 * 90 / 100);
         }

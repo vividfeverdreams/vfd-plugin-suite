@@ -2,7 +2,7 @@
 
 A reverb thrower for mid-basses and left-field bass music by **YOI-BOI**. The giant **THROW** knob adds a separate, fully wet reverb layer over the original dry bass. You can also throw with the **THROW!** key, with MIDI notes, or let **Auto-catch** throw the end of every phrase for you.
 
-Version **0.2.3** · **VST3** and **Audio Unit** · **Apple Silicon** · **macOS 12 or later**
+Version **0.2.6** · **VST3** and **Audio Unit** · **Apple Silicon** · **macOS 12 or later**
 
 ## Your existing projects are safe
 
@@ -12,7 +12,11 @@ Projects saved with THROW-UP 0.1.5 or earlier open with every setting intact and
 - their **room preset**: the original 50 rooms are still in the menu under **0.1.5 rooms (original sound)**. An old project recalls its room from that folder by its old number;
 - all **automation**: the 13 original parameters keep their IDs (THROW is still VST3 parameter 108124). Every new control was added after them.
 
-The display badge reads **0.1.5 SOUND** while a project uses the old sound. When you want the new sound, open the **MIX** page and press **USE LATEST SOUND**. You confirm it, it is a normal undoable edit in your DAW, and **USE 0.1.5 SOUND** switches straight back. New instances start with the latest sound.
+The display badge reads **ORIGINAL SOUND** while a project uses the old engine. On **MIX**, the **SOUND: CURRENT / ORIGINAL** menu chooses the engine as a normal host edit. Opening the menu changes nothing; new instances start with CURRENT.
+
+## What’s new in 0.2.6
+
+Readable screen text, a consistent preset row and shuffle icon, native choice menus, reliable typed seconds, plain MIX labels, SAFE CLIP / SEND MODE, verified saves with explicit collision choices, and a quiet idle display. All 161 captured 0.2.5 states recall identical values and render bit-identical audio. Window geometry, parameter contracts and sound engines stay unchanged.
 
 ## What's new in 0.2.0
 
@@ -24,8 +28,8 @@ The display badge reads **0.1.5 SOUND** while a project uses the old sound. When
 - **Shimmer.** Pitch inside the tail: an octave or a fourth down, a fifth or an octave up.
 - **Swell.** A reverse-style rise synced to the beat or bar that cuts on the grid line, for the gap before a drop.
 - **Sidechain ducking.** Duck can listen to an external sidechain (a kick or snare). There are also Duck release and threshold controls, and the latest Duck works in decibels.
-- **Send mode.** The **SEND** key removes the dry signal for use on a return track.
-- **Headroom tools.** **Return** trims only the reverb; the optional **SAFE** key soft-clips the whole output so it never passes 0 dBFS (off by default). The meters read up to +18 dBFS and have a 0 dB mark and CLIP lights.
+- **Send mode.** The **SEND MODE** key removes the dry signal for use on a return track.
+- **Headroom tools.** **Return** trims only the reverb; the optional **SAFE CLIP** key soft-clips the whole output so it never passes 0 dBFS (off by default). The meters read up to +18 dBFS and have a 0 dB mark and CLIP lights.
 - **140 factory programs.** 90 new and reworked rooms in 11 folders, plus the original 50. You can also save your own **user presets** in folders, and **A/B** compare.
 - **Size menu.** Right-click the enclosure for 90%, 100%, 125% or 150%. Sizes that don't fit your screen are greyed out, and the size is saved with the project.
 - **Audio Unit** format alongside VST3.
@@ -49,7 +53,7 @@ The display badge reads **0.1.5 SOUND** while a project uses the old sound. When
 - **50%:** the dry bass plus half-level wet reverb.
 - **100%:** the dry bass plus the full wet reverb return.
 
-The dry path stays at unity before Output, and nothing secretly limits or turns down the dry. Full THROW is loud on purpose, so loud basses can take the combined output well above 0 dBFS. Use **Return** to turn the reverb down, **Output** for the whole signal, or **SAFE** to keep the output below 0 dBFS. THROW changes take at least 4 ms (no clicks) and follow your automation curve within each audio block. Returning THROW to 0% gives the exact dry signal. The reverb keeps running underneath, so raising THROW again can reveal an existing tail.
+The dry path stays at unity before Output, and nothing secretly limits or turns down the dry. Full THROW is loud on purpose, so loud basses can take the combined output well above 0 dBFS. Use **Return** to turn the reverb down, **Output** for the whole signal, or **SAFE CLIP** to keep the output below 0 dBFS. THROW changes take at least 4 ms (no clicks) and follow your automation curve within each audio block. Returning THROW to 0% gives the exact dry signal. The reverb keeps running underneath, so raising THROW again can reveal an existing tail.
 
 The plug-in reports **zero latency**. Pre-delay delays only the reverb.
 
@@ -67,7 +71,7 @@ The effective THROW is the larger of the THROW knob and the trigger. The knob's 
 
 ## The display pages
 
-The top display has four pages: **ROOM**, **THROW**, **SPACE** and **MIX**. The preset menu, **SAVE**, **A**/**B**, the dice and the arrows stay on top.
+The top display has four pages: **ROOM**, **THROW**, **SPACE** and **MIX**. The top row holds the preset name, dropdown, shuffle, previous/next and **SAVE**. Page tabs and **A**/**B** sit beneath it.
 
 | Page | Controls |
 | --- | --- |
@@ -76,7 +80,7 @@ The top display has four pages: **ROOM**, **THROW**, **SPACE** and **MIX**. The 
 | SPACE | **Pre sync** (ms or 1/64–1/2), **Feel** (straight, dotted, triplet), **Swell** (off, 1/4, 1/2, 1 bar, 2 bars), **Shimmer**, **Pitch** |
 | MIX | **Return** trim (−24 to +6 dB, reverb only), **Duck source** (Dry or External), **Duck release**, **Duck threshold**, and the sound version |
 
-The plate holds **THROW**, **Size**, **Decay** (0.15–18 s), **Pre-delay** (0–250 ms; it shows the note value when synced) and **Diffusion**. **Bypass**, the **Output** knob (0.2.1; its ring lights from the 0 dB tick) and the IN/OUT meters sit below. The bottom strip holds the **THROW!**, **FREEZE**, **INFO**, **SAFE** and **SEND** keys.
+The plate holds **THROW**, **Size**, **Decay** (0.15–18 s), **Pre-delay** (0–250 ms; it shows the note value when synced) and **Diffusion**. **Bypass**, the **Output** knob (0.2.1; its ring lights from the 0 dB tick) and the IN/OUT meters sit below. The bottom strip holds the **THROW!**, **FREEZE**, **INFO**, **SAFE** and **SEND MODE** keys.
 
 - **Knobs and bars:** drag to adjust; hold **Shift** for fine control. Double-click a control to reset it, and double-click its value to type one (choices accept their names, such as "1/8" or "Dotted").
 - **Output:** drag the knob or its value. On the value, a single click types a number and a double-click resets it to 0 dB.
@@ -97,10 +101,10 @@ The menu has 11 folders of factory rooms, the **0.1.5 rooms (original sound)** f
 
 - **Factory folders:** Small, Medium, Large, Huge, Creative, Synced Throws, Freeze Pads, Shimmer, Swells, Sidechain Pumps and Send FX.
 - **Loading a room** changes only the sound: size, decay, pre-delay and sync, filters, diffusion, motion, width, grit, duck, shimmer, swell, and the sound version. It never changes THROW, Output, Bypass, the trigger settings, Freeze, Safe, Send, Return or the duck source, so your THROW automation keeps running while you audition rooms.
-- **Choosing the current room again** reverts your edits to it. The on-screen arrows and plain keyboard arrows step through the 90 factory rooms, then user presets in menu order, with wrap-around (or just the 50 0.1.5 rooms while one is loaded). Left/Up go back; Right/Down go forward. Unreadable user presets are skipped.
+- **Choosing the current room again** reverts your edits to it. The on-screen arrows and plain keyboard arrows step through all 140 factory rooms, then USER in menu order, wrapping at the ends. Left/Up go back; Right/Down go forward. Unreadable user presets are skipped.
 - **Host keys:** clicking controls leaves Space, Return, Tab, letters and shortcuts (including Cmd-Z and modified arrows) with your DAW. Only a text field being edited or an open menu takes the keyboard. Clicking elsewhere releases a value field.
-- **The dice** (left of the arrows, 0.2.2) loads a random preset: a different room from the factory folders or your user presets. On a 0.1.5 room it picks another 0.1.5 room, like the arrows. It loads exactly as the menu does, so THROW, Output and the rest stay where you set them.
-- **SAVE** saves the current room as a user preset in a folder you choose or create, in `~/Library/Application Support/THROW-UP/Presets/<Folder>/`. THROW-UP never overwrites or edits an existing preset file; saving a name that already exists makes "Name 2".
+- **Shuffle** (left of the arrows) loads a different saved preset from all factory folders, including ORIGINAL rooms, and USER. It uses the same load path as the menu and keeps THROW, Output and the performance controls. THROW-UP has no patch generator or per-control locks.
+- **SAVE** saves the current room as a user preset in a folder you choose or create, in `~/Library/Application Support/THROW-UP/Presets/<Folder>/`. The dialog keeps your name and folder if writing fails. A duplicate name offers Replace / Save a copy / Cancel; Save a copy is selected and creates "Name 2" (or the next free number). Only an explicit Replace overwrites a file. Success is announced after the bytes are read back and verified.
 - **A / B** keeps two versions of your settings (all except THROW, Output, Bypass and THROW!) so you can compare them. The first switch to B copies A. Both are saved with the project.
 
 See [PRESETS.md](PRESETS.md) for every room.

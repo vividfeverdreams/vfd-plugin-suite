@@ -8,10 +8,12 @@
 #include "../Plugin/ShiftyProcessor.h"
 #include "VfdHostKeys.h"
 #include "VfdInfo.h"
+#include "VfdUiKit.h"
 
 namespace shifty {
 
 class ShiftyEditor final : public juce::AudioProcessorEditor,
+                           public juce::SettableTooltipClient,
                            private juce::Timer {
 public:
     explicit ShiftyEditor(ShiftyProcessor&);
@@ -22,6 +24,7 @@ public:
     void paintShell(juce::Graphics&);
     void paintGlow(juce::Graphics&);
     void mouseDown(const juce::MouseEvent&) override;
+    void mouseMove(const juce::MouseEvent&) override;
     void mouseDoubleClick(const juce::MouseEvent&) override;
     void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     /** Only Escape, and only while the save panel is open. Every other key reaches the host (VfdHostKeys.h). */
@@ -62,6 +65,12 @@ public:
     /** "Folder/Name" of a row of the PRESETS list as it is filtered now. */
     juce::String presetItemForTesting(int index) const;
     int favoriteCountForTesting() const noexcept { return favorites.size(); }
+    juce::String emptyPresetMessageForTesting() const;
+    bool savingForTesting() const noexcept { return savingPreset; }
+    const vfd::ui::SaveFlow& saveFlowForTesting() const noexcept { return saveFlow; }
+    void finishPresetSaveForTesting() { finishPresetSave(); }
+    void chooseSaveCollisionForTesting(vfd::ui::CollisionChoice choice);
+    juce::PopupMenu presetMenuForTesting() { return createPresetMenu(); }
 
 private:
     enum class PresetFilter { factory, user, favorites };
@@ -93,6 +102,17 @@ private:
     /** True for a factory preset or a saved user preset; false for RANDOM variations and other unsaved sounds. */
     bool isSavedPreset(const juce::String& folder, const juce::String& name) const;
     void loadRandomPreset();
+    std::vector<PresetItem> wholePresetBank() const;
+    void loadPresetItem(const PresetItem&);
+    juce::PopupMenu createPresetMenu();
+    void showPresetMenu();
+    void drawPresetRow(juce::Graphics&);
+    vfd::ui::PresetRow presetRowBounds() const;
+    juce::Rectangle<int> favoriteBounds() const;
+    vfd::ui::SaveBackend saveBackend();
+    void completeSaveFlow();
+    juce::String soundSignature() const;
+    void addPaintedKeys();
     void beginPresetSave();
     void finishPresetSave();
     juce::PopupMenu::Options menuOptions(const juce::String& anchor);
@@ -152,13 +172,22 @@ private:
     std::vector<Control> controls;
     std::vector<Switch> switches;
     std::unique_ptr<juce::Button> randomButton, locksButton, undoButton, redoButton, latestButton, randomPresetButton,
-                                  favoriteButton;
+                                  favoriteButton, presetNameButton, presetDropdownButton, previousPresetButton,
+                                  nextPresetButton, savePresetButton, cancelSaveButton;
+    struct PaintedKey { juce::Rectangle<float> art; std::unique_ptr<juce::Button> button; std::function<bool()> visible; };
+    std::vector<PaintedKey> paintedKeys;
     juce::Random presetDice;
     std::vector<PresetItem> presetItems;
     juce::TextEditor presetSearch;
     juce::TextEditor presetNameEditor;
     juce::TextEditor presetFolderEditor;
     bool savingPreset = false;
+    vfd::ui::SaveFlow saveFlow;
+    juce::MemoryBlock pendingSaveState;
+    juce::String loadedSoundSignature, lastUiSignature, toast;
+    std::uint64_t toastUntil = 0, pitchReadAt = 0;
+    float textPitch = 0, textConfidence = 0;
+    vfd::ui::IdlePolicy idlePolicy;
     int selectedPreset = -1; // the list's highlight: the loaded preset, or the row last clicked or browsed
     int firstPreset = 0;
     float wheelRows = 0.0f;  // trackpad travel not yet worth a whole row
@@ -170,7 +199,9 @@ private:
     std::array<float, 64> inputSpectrum {}, outputSpectrum {};
     ShiftyProcessor::Display live;
     bool sizeReady = false;
-    juce::TooltipWindow tooltips { this, 500 };
+    juce::Point<int> previousEditorSize;
+    std::shared_ptr<vfd::ui::MenuLookAndFeel> menuLook;
+    std::unique_ptr<vfd::ui::Tooltips> tooltips;
     // Last: built after the controls it manages and removed before them (VfdHostKeys.h).
     vfd::HostKeys hostKeys { *this, [this](int direction) { stepPreset(direction); } };
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ShiftyEditor)

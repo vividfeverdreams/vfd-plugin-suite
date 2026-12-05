@@ -206,6 +206,7 @@ void EnergyHarvesterProcessor::process(juce::AudioBuffer<float>& b,bool forceByp
             peak=std::max(peak,std::max(std::abs(output.left),channels==2?std::abs(output.right):0.f));
         }
     }
+    audioActivity.observe(peak,playing_,vfd::ui::monotonicMs());
     publish(bypass,peak);
 }
 void EnergyHarvesterProcessor::getStateInformation(juce::MemoryBlock& block) {

@@ -60,11 +60,21 @@ bool clickControl (juce::Component& editor, const juce::String& title)
             // Notify both Button listeners and onClick exactly once, as an
             // actual click does. Calling onClick alone skips attachments.
             button->setToggleState (! button->getToggleState(), juce::sendNotificationSync);
-        else if (button->onClick) button->onClick();
+        else if (const auto action = button->onClick) action();
         pumpEditor();
         return true;
     }
     return false;
+}
+
+bool setSearchText (juce::TextEditor& search, const juce::String& text)
+{
+    const auto changed = search.onTextChange;
+    if (! changed) return false;
+    search.setText (text, false);
+    changed();
+    pumpEditor();
+    return true;
 }
 
 struct TemporaryPresetFolder
@@ -119,9 +129,13 @@ bool clickInWindow (juce::Component& target, juce::Point<int> local)
     if (peer == nullptr || ! target.isShowing()) return false;
     const auto at = peer->getComponent().getLocalPoint (&target, local).toFloat();
     const auto t = juce::Time::currentTimeMillis();
+    const juce::Component::SafePointer<juce::Component> safeTarget (&target);
     peer->handleMouseEvent (juce::MouseInputSource::InputSourceType::mouse, at,
                             juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier), juce::MouseInputSource::defaultPressure,
                             juce::MouseInputSource::defaultOrientation, t);
+    // A press may dismiss a window; re-fetch the peer before releasing it.
+    peer = safeTarget != nullptr ? safeTarget->getPeer() : nullptr;
+    if (peer == nullptr) return false;
     peer->handleMouseEvent (juce::MouseInputSource::InputSourceType::mouse, at, juce::ModifierKeys(),
                             juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, t + 30);
     pumpMessages (30);
@@ -215,6 +229,8 @@ public:
         {
             YoiBoiProcessor synth;
             std::unique_ptr<juce::AudioProcessorEditor> editor(synth.createEditor());
+            expect (editor != nullptr, "The processor creates an editor");
+            if (editor == nullptr) return;
             editor->setVisible(true);
             auto* info = findControl<juce::Button>(*editor, "INFO");
             auto* page = findControl<juce::Component>(*editor, "VFD Info Page");
@@ -264,6 +280,8 @@ public:
         {
             YoiBoiProcessor synth;
             std::unique_ptr<juce::AudioProcessorEditor> editor (synth.createEditor());
+            expect (editor != nullptr, "The processor creates an editor");
+            if (editor == nullptr) return;
             expect (clickControl (*editor, "SHAPE"));
             auto* body = findControl<juce::Slider> (*editor, "Body timing");
             auto* curve = findControl<juce::Slider> (*editor, "Curve");
@@ -284,6 +302,8 @@ public:
             YoiBoiProcessor synth;
             auto callbacks = synth.makeEditorCallbacks();
             std::unique_ptr<juce::AudioProcessorEditor> editor (synth.createEditor());
+            expect (editor != nullptr, "The processor creates an editor");
+            if (editor == nullptr) return;
             auto* mouth = findControl<juce::Slider> (*editor, "MOUTH");
             expect (mouth != nullptr);
             if (mouth != nullptr)
@@ -319,6 +339,8 @@ public:
             auto callbacks = synth.makeEditorCallbacks();
             if (! latest) callbacks.loadPreset ("factory:0"); // an original (engine 3) sound: five poses
             std::unique_ptr<juce::AudioProcessorEditor> editor (synth.createEditor());
+            expect (editor != nullptr, "The processor creates an editor");
+            if (editor == nullptr) return;
             pumpEditor();
             expect (clickControl (*editor, "SHAPE"));
             auto* selected = findControl<juce::ComboBox> (*editor, "Selected gesture point");
@@ -343,19 +365,22 @@ public:
             }
         }
 
-        beginTest ("All locks disable generation while keeping manual controls usable");
+        beginTest ("All locks keep NEW available to explain the lock while disabling MUTATE");
         {
             YoiBoiProcessor synth;
             auto callbacks = synth.makeEditorCallbacks();
             for (int i = 0; i < 6; ++i) callbacks.setLock (i, true);
             std::unique_ptr<juce::AudioProcessorEditor> editor (synth.createEditor());
+            expect (editor != nullptr, "The processor creates an editor");
+            if (editor == nullptr) return;
             auto* generate = findControl<juce::Button> (*editor, "NEW YOI");
             auto* mutate = findControl<juce::Button> (*editor, "MUTATE");
             auto* mouth = findControl<juce::Slider> (*editor, "MOUTH");
             expect (generate != nullptr && mutate != nullptr && mouth != nullptr);
             if (generate != nullptr && mutate != nullptr && mouth != nullptr)
             {
-                expect (! generate->isEnabled() && ! mutate->isEnabled());
+                expect (generate->isEnabled() && ! mutate->isEnabled());
+                expectEquals (generate->getTooltip(), juce::String (vfd::ui::allLockedMessage));
                 expect (mouth->isEnabled());
                 callbacks.setLock (0, false);
                 expect (! callbacks.isLocked (0));
@@ -369,7 +394,7 @@ public:
             expect (! callbacks.isLocked (0) && ! callbacks.isLocked (4), "Motion lock must unlock both groups together.");
         }
 
-        beginTest ("Individual exclusions disable generation when every sound parameter is protected");
+        beginTest ("Individual exclusions keep NEW's lock explanation available when all sound parameters are protected");
         {
             YoiBoiProcessor synth;
             auto callbacks = synth.makeEditorCallbacks();
@@ -381,12 +406,15 @@ public:
                                    "pitch_env", "pitch_env_ms", "shaper", "squash" })
                 callbacks.setParameterLock (id, true);
             std::unique_ptr<juce::AudioProcessorEditor> editor (synth.createEditor());
+            expect (editor != nullptr, "The processor creates an editor");
+            if (editor == nullptr) return;
             auto* generate = findControl<juce::Button> (*editor, "NEW YOI");
             auto* mutate = findControl<juce::Button> (*editor, "MUTATE");
             expect (generate != nullptr && mutate != nullptr);
             if (generate != nullptr && mutate != nullptr)
             {
-                expect (! generate->isEnabled() && ! mutate->isEnabled());
+                expect (generate->isEnabled() && ! mutate->isEnabled());
+                expectEquals (generate->getTooltip(), juce::String (vfd::ui::allLockedMessage));
                 callbacks.setParameterLock ("mouth", false);
                 expect (waitForEditor ([&] { return generate->isEnabled() && mutate->isEnabled(); }));
             }
@@ -407,8 +435,11 @@ public:
             expect (library != nullptr && favorite != nullptr && load != nullptr);
             if (library != nullptr && load != nullptr)
             {
+                auto* model = library->getListBoxModel();
+                expect (model != nullptr, "The Library has its model");
+                if (model == nullptr) return;
                 expect (! library->getWantsKeyboardFocus(), "The list never takes the keyboard (Return and the arrows are the host's)");
-                expect (library->getListBoxModel()->getNumRows() >= 12);
+                expect (model->getNumRows() >= 12);
                 library->selectRow (1);
                 expectEquals (loadCount, 0);
                 expect (waitForEditor ([&] { return load->isEnabled(); }));
@@ -422,15 +453,14 @@ public:
             expect (search != nullptr);
             if (search != nullptr && library != nullptr)
             {
-                search->setText ("no-matching-yoi-948127", false);
-                search->onTextChange();
-                pumpEditor();
-                expectEquals (library->getListBoxModel()->getNumRows(), 0);
+                auto* model = library->getListBoxModel();
+                expect (model != nullptr, "The Library has its model");
+                if (model == nullptr) return;
+                expect (setSearchText (*search, "no-matching-yoi-948127"));
+                expectEquals (model->getNumRows(), 0);
                 expectEquals (loadCount, 1);
-                search->setText ({}, false);
-                search->onTextChange();
-                pumpEditor();
-                expect (library->getListBoxModel()->getNumRows() >= 12);
+                expect (setSearchText (*search, {}));
+                expect (model->getNumRows() >= 12);
             }
         }
 
@@ -482,8 +512,8 @@ public:
                 for (const auto* tab : { "SHAPE", "MOD", "LIBRARY", "PLAY" })
                 {
                     expect (clickControl (editor, tab));
-                    expect (dice->isVisible() == (juce::String (tab) != "MOD"), juce::String ("Random preset on ") + tab);
-                    expect (dice->isVisible() == favorite->isVisible(), juce::String ("Die and star together on ") + tab);
+                    expect (dice->isVisible(), juce::String ("Shared shuffle on ") + tab);
+                    expect (favorite->isVisible() == (juce::String(tab) != "MOD"), "Favorite stays with page content");
                 }
                 // A pick made in the Library selects its row, as choosing it by hand does.
                 expect (clickControl (editor, "LIBRARY"));
@@ -493,95 +523,42 @@ public:
             }
         }
 
-        beginTest ("Random preset draws only from the Library's filter, folder and search");
+        beginTest ("Shared shuffle always draws from factory and USER despite Library filters, folders and search");
         {
             TemporaryPresetFolder folder;
-            YoiBoiProcessor synth (folder.path);
-            auto callbacks = synth.makeEditorCallbacks();
-            juce::StringArray loaded;
-            auto realLoad = callbacks.loadPreset;
-            callbacks.loadPreset = [&] (const juce::String& id) { loaded.add (id); realLoad (id); };
-            expect (callbacks.savePreset ("Alpha Yoi"));
-            synth.parameters().getParameter ("mouth")->setValueNotifyingHost (0.2f);
-            expect (callbacks.savePreset ("Beta Yoi")); // now the loaded sound
-            YoiBoiEditor editor (synth, synth.parameters(), callbacks);
-            auto* dice = findControl<juce::Button> (editor, "Random preset");
-            auto* search = findControl<juce::TextEditor> (editor, "Search sounds");
-            auto* folders = findControl<juce::ListBox> (editor, "Preset folders");
-            expect (dice != nullptr && search != nullptr && folders != nullptr);
-            const auto nameOf = [&] (const juce::String& id)
-            {
-                const auto items = callbacks.listPresets();
-                const auto* item = findPreset (items, id);
-                return item != nullptr ? item->name : juce::String();
-            };
-            if (dice != nullptr && search != nullptr && folders != nullptr)
-            {
-                // SAVED holds two sounds, one of them loaded: picks alternate and never leave SAVED.
-                expect (clickControl (editor, "LIBRARY"));
-                expect (clickControl (editor, "SAVED"));
-                for (int pick = 0; pick < 6; ++pick)
-                {
-                    expect (clickControl (editor, "Random preset"));
-                    expectEquals (nameOf (loaded[pick]), juce::String (pick % 2 == 0 ? "Alpha Yoi" : "Beta Yoi"));
-                }
-
-                // Search narrows the view further. With only the loaded sound left, nothing loads.
-                const auto setSearch = [&] (const juce::String& text)
-                {
-                    search->setText (text, false);
-                    search->onTextChange();
-                    pumpEditor();
-                };
-                setSearch ("Alpha");
-                expect (clickControl (editor, "Random preset"));
-                expectEquals (nameOf (loaded[loaded.size() - 1]), juce::String ("Alpha Yoi"));
-                const auto count = loaded.size();
-                expect (clickControl (editor, "Random preset"));
-                expectEquals (loaded.size(), count, "The only listed sound is already loaded");
-                expectEquals (callbacks.currentPatchName(), juce::String ("Alpha Yoi"));
-                setSearch ("no-matching-yoi-948127");
-                expect (waitForEditor ([&] { return ! dice->isEnabled(); }), "An empty view disables the die");
-                setSearch ({});
-                expect (waitForEditor ([&] { return dice->isEnabled(); }));
-
-                // A factory folder: every pick comes from it.
-                juce::StringArray folderKeys;
-                for (const auto& item : callbacks.listPresets())
-                    if (item.folder.isNotEmpty() && item.folder != "Saved") folderKeys.addIfNotAlreadyThere (item.folder);
-                expect (folderKeys.size() > 2 && folders->getListBoxModel() != nullptr);
-                if (folderKeys.size() > 2 && folders->getListBoxModel() != nullptr)
-                {
-                    folders->getListBoxModel()->listBoxItemClicked (2, fakeClick (*folders));
-                    pumpEditor();
-                    for (int pick = 0; pick < 12; ++pick)
-                    {
-                        const auto before = currentPresetId (callbacks);
-                        expect (clickControl (editor, "Random preset"));
-                        const auto items = callbacks.listPresets();
-                        const auto* item = findPreset (items, loaded[loaded.size() - 1]);
-                        expect (item != nullptr && item->folder == folderKeys[2] && item->id != before,
-                                "Picks stay in the " + folderKeys[2] + " folder and never repeat");
+            YoiBoiProcessor synth(folder.path); auto callbacks = synth.makeEditorCallbacks();
+            juce::StringArray loaded; auto realLoad = callbacks.loadPreset;
+            callbacks.loadPreset = [&](const juce::String& id) { loaded.add(id); realLoad(id); };
+            expect(callbacks.savePreset("Alpha Yoi")); expect(callbacks.savePresetInFolder("Beta Yoi", "My Ideas"));
+            YoiBoiEditor editor(synth, synth.parameters(), callbacks);
+            auto* search = findControl<juce::TextEditor>(editor, "Search sounds");
+            auto* folders = findControl<juce::ListBox>(editor, "Preset folders");
+            auto* shuffle = findControl<juce::Button>(editor, "Random preset");
+            expect(search && folders && shuffle);
+            if (search && folders && shuffle) {
+                expect(clickControl(editor, "LIBRARY"));
+                for (const auto* filter : {"SAVED", "FAVORITES", "ALL SOUNDS"}) {
+                    expect(clickControl(editor, filter));
+                    expect(setSearchText(*search,"no-matching-yoi-948127"));
+                    expect(shuffle->isEnabled(), "An empty filtered view cannot disable whole-bank shuffle");
+                    for (int n = 0; n < 8; ++n) {
+                        const auto before = currentPresetId(callbacks); const int count = loaded.size();
+                        expect(clickControl(editor, "Random preset")); expectEquals(loaded.size(), count + 1);
+                        expect(currentPresetId(callbacks).isNotEmpty() && currentPresetId(callbacks) != before);
                     }
                 }
-
-                // FAVORITES: empty at first, then only the three marked sounds.
-                expect (clickControl (editor, "FAVORITES"));
-                expect (waitForEditor ([&] { return ! dice->isEnabled(); }), "No favorites, no pick");
-                for (const auto* id : { "factory:14", "factory:30", "factory:41" })
-                {
-                    realLoad (id);
-                    expect (clickControl (editor, "FAVORITE"));
+                expect(setSearchText(*search,{}));
+                auto* model=folders->getListBoxModel();expect(model!=nullptr,"Preset folders have their model");
+                if(!model)return;
+                expect(model->getNumRows()>2);
+                if(model->getNumRows()>2){model->listBoxItemClicked(2,fakeClick(*folders));pumpEditor();}
+                std::set<juce::String> categories;
+                for (int n = 0; n < 40; ++n) {
+                    const auto before = currentPresetId(callbacks); expect(clickControl(editor, "Random preset"));
+                    const auto bank = callbacks.listPresets(); const auto* item = findPreset(bank, currentPresetId(callbacks));
+                    expect(item && item->id != before); if (item) categories.insert(item->folder);
                 }
-                expect (waitForEditor ([&] { return dice->isEnabled(); }));
-                for (int pick = 0; pick < 9; ++pick)
-                {
-                    const auto before = currentPresetId (callbacks);
-                    expect (clickControl (editor, "Random preset"));
-                    const auto id = loaded[loaded.size() - 1];
-                    expect ((id == "factory:14" || id == "factory:30" || id == "factory:41") && id != before,
-                            "Picks are favorites other than the loaded one");
-                }
+                expect(categories.size() > 2, "Shuffle can leave the selected folder");
             }
         }
 
@@ -590,6 +567,8 @@ public:
             YoiBoiProcessor synth;
             auto callbacks = synth.makeEditorCallbacks();
             std::unique_ptr<juce::AudioProcessorEditor> editor (synth.createEditor());
+            expect (editor != nullptr, "The processor creates an editor");
+            if (editor == nullptr) return;
             auto* routing = findControl<juce::ComboBox> (*editor, "Sub routing");
             auto* feel = findControl<juce::ComboBox> (*editor, "Length rhythm");
             auto* length = findControl<juce::Slider> (*editor, "LENGTH");
@@ -642,6 +621,8 @@ public:
             YoiBoiProcessor synth;
             auto callbacks = synth.makeEditorCallbacks();
             std::unique_ptr<juce::AudioProcessorEditor> editor (synth.createEditor());
+            expect (editor != nullptr, "The processor creates an editor");
+            if (editor == nullptr) return;
             for (const auto* title : { "MOUTH", "SIZE", "BITE", "DIRT", "LENGTH", "SUB", "Glide", "Output",
                                       "SYNC", "ONE SHOT", "LOOP", "Sub routing", "BODY LOW-CUT", "Length rhythm" })
             {
@@ -677,11 +658,13 @@ public:
             }
         }
 
-        beginTest ("MOD shows the amp Release on engine-4 sounds and greys it out on the originals");
+        beginTest ("MOD shows Release on engine-4 sounds and hides inactive controls on originals");
         {
             YoiBoiProcessor synth;
             auto callbacks = synth.makeEditorCallbacks();
             std::unique_ptr<juce::AudioProcessorEditor> editor (synth.createEditor());
+            expect (editor != nullptr, "The processor creates an editor");
+            if (editor == nullptr) return;
             expect (clickControl (*editor, "MOD"));
             auto* release = findControl<juce::Slider> (*editor, "Release");
             expect (release != nullptr, "Release is missing from the MOD page");
@@ -696,7 +679,7 @@ public:
                 expectWithinAbsoluteError (synth.parameters().getRawParameterValue ("release_ms")->load(), 20.0f, 0.5f);
                 expectWithinAbsoluteError (static_cast<float> (release->getValueFromText ("120 ms")), 120.0f, 0.01f);
                 callbacks.loadPreset ("factory:0"); // an original (engine 3) sound keeps its fixed release
-                expect (waitForEditor ([&] { return ! release->isEnabled(); }), "Release is greyed out on an original sound");
+                expect (waitForEditor ([&] { return !release->isVisible() && !release->isEnabled(); }), "Release is absent on an original sound");
             }
         }
 
@@ -704,18 +687,23 @@ public:
         {
             YoiBoiProcessor synth;
             std::unique_ptr<juce::AudioProcessorEditor> editor (synth.createEditor());
+            expect (editor != nullptr, "The processor creates an editor");
+            if (editor == nullptr) return;
             expect (clickControl (*editor, "LIBRARY"));
             auto* library = findControl<juce::ListBox> (*editor, "Presets. Select a row, then double-click it or press LOAD.");
             expect (library != nullptr);
             if (library != nullptr)
             {
-                const auto count = library->getListBoxModel()->getNumRows();
+                auto* model = library->getListBoxModel();
+                expect (model != nullptr, "The Library has its model");
+                if (model == nullptr) return;
+                const auto count = model->getNumRows();
                 for (int i = 0; i < 4; ++i)
                 {
                     expect (clickControl (*editor, "NEW YOI"));
                     expect (clickControl (*editor, "MUTATE"));
                 }
-                expectEquals (library->getListBoxModel()->getNumRows(), count);
+                expectEquals (model->getNumRows(), count);
                 expect (findControl<juce::Button> (*editor, "RECENT") == nullptr);
                 expect (findControl<juce::Button> (*editor, "SAVED") != nullptr);
                 expect (findControl<juce::Button> (*editor, "SAVE PRESET") != nullptr);
@@ -754,6 +742,8 @@ public:
             midi.addEvent (juce::MidiMessage::noteOn (1, 36, (juce::uint8) 100), 0);
             synth.processBlock (audio, midi);
             std::unique_ptr<juce::AudioProcessorEditor> editor (synth.createEditor());
+            expect (editor != nullptr, "The processor creates an editor");
+            if (editor == nullptr) return;
             auto* preview = findControl<juce::Button> (*editor, "PREVIEW");
             expect (preview != nullptr);
             if (preview != nullptr) expect (! preview->isEnabled());
@@ -918,9 +908,9 @@ public:
                     expect (focused() == &editor, "Return ends typing and leaves only the editor focused (focus on " + focusName() + ")");
                     expect (reachesHost (juce::KeyPress::spaceKey) && search->getText() == "yoi", "Space reaches the host after Return");
 
-                    // The arrows step through the searched view in list order, wrap, and each is one Undo step.
-                    const auto searched = libraryView (callbacks, {}, "yoi");
-                    expect (searched.size() >= 3, "The search leaves a few sounds");
+                    // The arrows step through the searched view in whole-bank order, wrap, and each is one Undo step.
+                    const auto searched = libraryView(callbacks, {}, {});
+                    expect (searched.size() >= 3, "The bank includes factory and USER sounds");
                     if (searched.size() >= 3)
                     {
                         const auto last = searched[searched.size() - 1];
@@ -990,9 +980,13 @@ public:
                     expect (reachesHost (juce::KeyPress::returnKey) && reachesHost (juce::KeyPress::spaceKey));
                     if (inFolder.size() >= 3)
                     {
-                        expectEquals (arrow (juce::KeyPress::leftKey), inFolder[inFolder.size() - 1],
-                                      "With the sound outside the view, the left arrow loads the view's last sound");
-                        expectEquals (arrow (juce::KeyPress::rightKey), inFolder[0], "The right arrow wraps to the folder's first sound");
+                        inFolder = libraryView(callbacks, {}, {});
+                        const int at = inFolder.indexOf(currentPresetId(callbacks));
+                        expect (at >= 0 && inFolder.size() >= 3, "The loaded sound is in the saved bank");
+                        if (at >= 0 && inFolder.size() >= 3) {
+                            expectEquals(arrow(juce::KeyPress::leftKey), inFolder[(at + inFolder.size() - 1) % inFolder.size()], "Folder filters do not change header step order");
+                            expectEquals(arrow(juce::KeyPress::rightKey), inFolder[at], "Right returns to the next bank item");
+                        }
                     }
 
                     // Switching pages while typing (YB-F1 c) leaves the editor, not a control, with the keyboard.
@@ -1003,7 +997,10 @@ public:
                     expect (tab ("LIBRARY"));
                     clickInWindow (*search);
                     if (auto* play = findControl<juce::Button> (editor, "PLAY"); play != nullptr && play->onClick)
-                        play->onClick(); // a page change that isn't a click: the hidden field lets go
+                    {
+                        const auto action = play->onClick;
+                        action(); // a page change that isn't a click: the hidden field lets go
+                    }
                     expect (onPage ("PLAY") && focused() == &editor, "A page change hides the field and focuses only the editor (focus on " + focusName() + ")");
                     expect (reachesHost (juce::KeyPress::spaceKey) && reachesHost (juce::KeyPress::returnKey));
 
@@ -1021,7 +1018,7 @@ public:
                         expectEquals (arrow (juce::KeyPress::leftKey), inFolder[inFolder.size() - 1], "After MUTATE the left arrow loads the last");
 
                         // MOD hides the die, and the arrows still browse.
-                        expect (tab ("MOD") && onPage ("MOD") && ! die->isVisible());
+                        expect (tab("MOD") && onPage("MOD") && die->isVisible());
                         expectEquals (arrow (juce::KeyPress::leftKey), inFolder[inFolder.size() - 2], "On MOD the arrows still browse");
                         expect (reachesHost (juce::KeyPress::escapeKey), "Escape reaches the host when nothing is open");
                         expect (reachesHost (juce::KeyPress::tabKey) && focused() == nullptr, "Tab reaches the host");

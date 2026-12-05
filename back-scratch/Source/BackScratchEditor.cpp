@@ -5,10 +5,15 @@
 #include "PresetBank.h"
 #include "BinaryData.h"
 #include "VfdInfo.h"
+#include "TypeRestoreStyle.h"
+#include "TypeRestoreSave.h"
+#include "TypeRestoreTooltip.h"
+#include "AuditPresetFiles.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
+#include <set>
 
 namespace backScratch {
 
@@ -39,9 +44,21 @@ std::vector<std::pair<juce::String, std::vector<juce::File>>> userPresetFolders(
         std::sort(presets.begin(), presets.end(), byName);
         if (!presets.isEmpty()) result.emplace_back(name, std::vector<juce::File>(presets.begin(), presets.end()));
     };
-    auto folders = root.findChildFiles(juce::File::findDirectories, false);
-    std::sort(folders.begin(), folders.end(), byName);
-    for (const auto& folder : folders) addFolder(folder, folder.getFileName());
+    std::set<std::string> visited;
+    std::function<void(const juce::File&)> visit = [&](const juce::File& folder) {
+        std::error_code error;
+        const auto canonical = std::filesystem::weakly_canonical(folder.getFullPathName().toStdString(), error);
+        if (error || !visited.insert(canonical.string()).second) return;
+        auto folders = folder.findChildFiles(juce::File::findDirectories, false);
+        std::sort(folders.begin(), folders.end(), byName);
+        for (const auto& child : folders) {
+            const auto relative = child.getRelativePathFrom(root);
+            if (!auditUi::validUserFolder(root, relative)) continue;
+            addFolder(child, relative);
+            visit(child);
+        }
+    };
+    visit(root);
     if (root.isDirectory()) addFolder(root, "Unfiled");
     return result;
 }
@@ -57,8 +74,41 @@ const auto red = juce::Colour::fromRGB(226, 41, 62);
 const auto lime = juce::Colour(0xffd7f76c);
 const auto midnight = juce::Colour(0xff071343);
 juce::Rectangle<float> rectangle(float x, float y, float w, float h) { return {x, y, w, h}; }
-// The physical INFO key on the lower shell, in design coordinates.
-const juce::Rectangle<float> infoKeyBounds {492.8f, 1211.8f, 134.4f, 53.2f};
+void drawLock(juce::Graphics& g, juce::Point<float> centre, bool locked)
+{
+    juce::Path shackle;
+    shackle.startNewSubPath(centre.x - 7, centre.y);
+    shackle.lineTo(centre.x - 7, centre.y - 7);
+    if (locked) {
+        shackle.cubicTo(centre.x - 7, centre.y - 17, centre.x + 7, centre.y - 17,
+                       centre.x + 7, centre.y - 7);
+        shackle.lineTo(centre.x + 7, centre.y);
+    } else {
+        shackle.cubicTo(centre.x - 7, centre.y - 18, centre.x + 8, centre.y - 18,
+                       centre.x + 8, centre.y - 8);
+    }
+    g.strokePath(shackle, juce::PathStrokeType(2.8f, juce::PathStrokeType::curved,
+                                             juce::PathStrokeType::rounded));
+    g.fillRoundedRectangle(rectangle(centre.x - 11, centre.y - 1, 22, 17), 4.0f);
+}
+juce::Rectangle<float> keyArtBounds(BackScratchEditor::Control control)
+{
+    using C = BackScratchEditor::Control;
+    // Expand hits without stretching the existing soft-key art.
+    switch (control) {
+        case C::shiftLeft: return rectangle(520, 520, 34, 28);
+        case C::shiftRight: return rectangle(570, 520, 34, 28);
+        case C::pagePattern: return rectangle(620, 522, 130, 24);
+        case C::pagePerform: return rectangle(760, 522, 132, 24);
+        case C::pencil: return rectangle(476, 195, 112, 38);
+        case C::drawOptions: return rectangle(588, 195, 26, 38);
+        case C::load: return rectangle(596, 99, 293, 37);
+        case C::slotA: case C::slotB: case C::slotC: case C::slotD:
+        case C::slotE: case C::slotF: case C::slotG: case C::slotH:
+            return rectangle(236.0f + (int(control)-int(C::slotA))*38, 438, 34, 52);
+        default: return BackScratchEditor::controlBounds(control);
+    }
+}
 
 int initialEditorWidth()
 {
@@ -73,44 +123,6 @@ int initialEditorWidth()
 
 // Shared visual language with YOI-BOI: rounded lime die, five dark pips,
 // a cream physical cap and the same italic Chakra Petch label.
-void drawDice(juce::Graphics& g, juce::Point<float> centre, float size)
-{
-    const auto face = rectangle(centre.x - size * 0.5f, centre.y - size * 0.5f, size, size);
-    g.setColour(midnight.withAlpha(0.16f));
-    g.fillRoundedRectangle(face.translated(1.0f, 3.0f), size * 0.16f);
-    g.setGradientFill(juce::ColourGradient(lime.brighter(0.5f), face.getTopLeft(),
-                                          lime, face.getBottomRight(), false));
-    g.fillRoundedRectangle(face, size * 0.16f);
-    g.setColour(juce::Colour(0xff70bd13));
-    g.drawRoundedRectangle(face.reduced(0.8f), size * 0.16f, 1.8f);
-    g.setColour(midnight);
-    const float offset = size * 0.235f, radius = size * 0.065f;
-    for (const auto dot : std::array<juce::Point<float>, 5> {{{-offset, -offset}, {offset, -offset},
-                                                            {0, 0}, {-offset, offset}, {offset, offset}}})
-        g.fillEllipse(centre.x + dot.x - radius, centre.y + dot.y - radius,
-                      radius * 2.0f, radius * 2.0f);
-}
-
-void drawLock(juce::Graphics& g, juce::Point<float> centre, bool locked)
-{
-    juce::Path shackle;
-    if (locked) {
-        shackle.startNewSubPath(centre.x - 7, centre.y);
-        shackle.lineTo(centre.x - 7, centre.y - 7);
-        shackle.cubicTo(centre.x - 7, centre.y - 17, centre.x + 7, centre.y - 17,
-                       centre.x + 7, centre.y - 7);
-        shackle.lineTo(centre.x + 7, centre.y);
-    } else {
-        shackle.startNewSubPath(centre.x - 7, centre.y);
-        shackle.lineTo(centre.x - 7, centre.y - 7);
-        shackle.cubicTo(centre.x - 7, centre.y - 18, centre.x + 8, centre.y - 18,
-                       centre.x + 8, centre.y - 8);
-    }
-    g.strokePath(shackle, juce::PathStrokeType(2.8f, juce::PathStrokeType::curved,
-                                             juce::PathStrokeType::rounded));
-    g.fillRoundedRectangle(rectangle(centre.x - 11, centre.y - 1, 22, 17), 4.0f);
-}
-
 // Menu previews are rendered from the same scratch trajectory as the main
 // screen, so the little contour is a useful starting point, not decoration.
 class EditMenuRow final : public juce::PopupMenu::CustomComponent {
@@ -122,7 +134,7 @@ public:
     {
         setName(title);
     }
-    void getIdealSize(int& width, int& height) override { width = 286; height = detail.isEmpty() ? 42 : 53; }
+    void getIdealSize(int& width, int& height) override { width = 390; height = detail.isEmpty() ? 42 : 53; }
     void paint(juce::Graphics& g) override {
         const auto box = getLocalBounds().toFloat();
         if (isItemHighlighted()) {
@@ -153,13 +165,13 @@ public:
         }
         g.setColour(cyan);
         g.strokePath(contour, juce::PathStrokeType(1.65f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        g.setFont(juce::Font(juce::FontOptions(face).withHeight(15.0f)));
+        g.setFont(juce::Font(juce::FontOptions(face).withHeight(15)));
         g.setColour(isItemHighlighted() ? cyan : cream);
-        g.drawFittedText(title, juce::Rectangle<int>(99, detail.isEmpty() ? 8 : 6, getWidth() - 120, 25), juce::Justification::centredLeft, 1);
+        g.drawText(title, juce::Rectangle<int>(99, detail.isEmpty() ? 8 : 6, getWidth() - 120, 25), juce::Justification::centredLeft, true);
         if (detail.isNotEmpty()) {
             g.setFont(juce::Font(juce::FontOptions(face).withHeight(11.5f)));
             g.setColour(cream.withAlpha(0.58f));
-            g.drawFittedText(detail, juce::Rectangle<int>(99, 28, getWidth() - 108, 17), juce::Justification::centredLeft, 1);
+            g.drawText(detail, juce::Rectangle<int>(99, 28, getWidth() - 108, 17), juce::Justification::centredLeft, true);
         }
         if (selected) {
             g.setColour(cyan);
@@ -174,23 +186,19 @@ private:
     bool selected;
 };
 
-class DurationKnobLookAndFeel final : public juce::LookAndFeel_V4 {
+class DurationKnobLookAndFeel final : public typeRestore::TooltipLookAndFeel {
 public:
-    explicit DurationKnobLookAndFeel(juce::Typeface::Ptr typeface) : face(std::move(typeface)) {
-        setColour(juce::PopupMenu::backgroundColourId, deep);
+    explicit DurationKnobLookAndFeel(juce::Typeface::Ptr typeface)
+        : TooltipLookAndFeel(deep, cyan, typeface), menuFace(std::move(typeface)) {
         setColour(juce::PopupMenu::textColourId, cream);
         setColour(juce::PopupMenu::headerTextColourId, cyan);
         setColour(juce::PopupMenu::highlightedBackgroundColourId, burgundy.brighter(0.35f));
         setColour(juce::PopupMenu::highlightedTextColourId, cyan);
-        setColour(juce::TooltipWindow::backgroundColourId, deep);
         setColour(juce::TooltipWindow::textColourId, cream);
         setColour(juce::TooltipWindow::outlineColourId, cream.withAlpha(0.35f));
     }
-    // Menus use the device's Chakra Petch lettering, like the screen.
-    juce::Font getPopupMenuFont() override { return juce::Font(juce::FontOptions(face).withHeight(16.0f)); }
-    // Every menu window this editor opens, submenus included, may hold the
-    // keyboard while it is open (VfdHostKeys.h); clicks in it stay its own.
-    void preparePopupMenuWindow(juce::Component& window) override { vfd::HostKeys::allowFocus(window); }
+    juce::Font getPopupMenuFont() override { return juce::Font(juce::FontOptions(menuFace).withHeight(16)); }
+    juce::Typeface::Ptr menuFace;
     void drawRotarySlider(juce::Graphics& g, int x, int y, int width, int height,
                           float position, float startAngle, float endAngle, juce::Slider& slider) override
     {
@@ -222,8 +230,6 @@ public:
             g.drawEllipse(bounds.reduced(radius * 0.15f), 1.3f);
         }
     }
-private:
-    juce::Typeface::Ptr face;
 };
 }
 
@@ -237,6 +243,7 @@ BackScratchEditor::BackScratchEditor(BackScratchProcessor& owner)
     italicTypeface = juce::Typeface::createSystemTypefaceFor(BinaryData::ChakraPetchBoldItalic_ttf,
                                                              BinaryData::ChakraPetchBoldItalic_ttfSize);
     knobLookAndFeel = std::make_unique<DurationKnobLookAndFeel>(regularTypeface);
+    tooltipWindow = std::make_unique<vfd::ui::Tooltips>(*static_cast<DurationKnobLookAndFeel*>(knobLookAndFeel.get()));
     setLookAndFeel(knobLookAndFeel.get());
     durationKnob.setLookAndFeel(knobLookAndFeel.get());
     durationKnob.setName("Phrase length");
@@ -246,12 +253,13 @@ BackScratchEditor::BackScratchEditor(BackScratchProcessor& owner)
                                      juce::MathConstants<float>::pi * 2.75f, true);
     durationKnob.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
     durationKnob.setRange(0, BackScratchProcessor::phraseDurationCount - 1, 1);
-    durationKnob.setScrollWheelEnabled(true);
+    vfd::ui::configureSlider(durationKnob);
     durationKnob.setDoubleClickReturnValue(true, 3.0);
     durationKnob.setWantsKeyboardFocus(false);
     durationKnob.setMouseClickGrabsKeyboardFocus(false);
     durationKnob.setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
     durationKnob.setTooltip("Drag up or down to change length. Shift-drag for fine control. Double-click for 1 bar.");
+    durationKnob.onContext = [this] { choosePhraseLock(); };
     durationKnob.onValueChange = [this] { statusLine.clear(); repaint(); };
     addAndMakeVisible(durationKnob);
     durationAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
@@ -259,6 +267,40 @@ BackScratchEditor::BackScratchEditor(BackScratchProcessor& owner)
     const auto infoTheme = vfd::themeFor("BACK-SCRATCH");
     infoButton = std::make_unique<vfd::InfoButton>(infoTheme, regularTypeface);
     infoButton->setName("INFO");
+    infoButton->paintKey = [this, infoTheme](juce::Graphics& g, juce::Rectangle<float> bounds, bool over, bool down) {
+        juce::Graphics::ScopedSaveState state(g);
+        // A recessed socket, a dark travel gap, and a raised resin cap make the
+        // control read as part of the hardware even before hover feedback.
+        const auto scale = juce::jmin(bounds.getWidth() / 96.0f, bounds.getHeight() / 38.0f);
+        g.addTransform(juce::AffineTransform::scale(scale).translated(
+            (bounds.getWidth() - 96.0f * scale) * 0.5f, (bounds.getHeight() - 38.0f * scale) * 0.5f));
+        const juce::Rectangle<float> socket(1, 1, 94, 36);
+        g.setColour(juce::Colours::black.withAlpha(0.44f));
+        g.fillRoundedRectangle(socket.translated(0, 1), 11);
+        g.setGradientFill(juce::ColourGradient(infoTheme.socket.darker(0.5f), 0, 1,
+                                              infoTheme.socket.brighter(0.32f), 0, 37, false));
+        g.fillRoundedRectangle(socket, 10);
+        g.setColour(infoTheme.accent.withAlpha(0.25f));
+        g.drawRoundedRectangle(socket.reduced(0.5f), 10, 0.8f);
+        g.setColour(juce::Colours::black.withAlpha(0.73f));
+        g.fillRoundedRectangle({ 5, 4, 86, 29 }, 8);
+        auto cap = juce::Rectangle<float>(7, down ? 7.0f : 5.0f, 82, 26);
+        if (!down) {
+            g.setColour(infoTheme.keyBottom.darker(0.7f));
+            g.fillRoundedRectangle(cap.translated(0, 3), 7);
+        }
+        const auto top = over ? infoTheme.keyTop.brighter(0.12f) : infoTheme.keyTop;
+        g.setGradientFill(juce::ColourGradient(top, 0, cap.getY(), infoTheme.keyBottom,
+                                              0, cap.getBottom(), false));
+        g.fillRoundedRectangle(cap, 7);
+        g.setColour(juce::Colours::white.withAlpha(down ? 0.30f : 0.75f));
+        g.drawRoundedRectangle(cap.reduced(0.65f), 6.2f, 0.8f);
+        g.setColour(infoTheme.accent.withAlpha(0.24f));
+        g.drawHorizontalLine(static_cast<int>(cap.getBottom() - 2), 15, 81);
+        g.setFont(vfd::font(regularTypeface, 12.5f).withExtraKerningFactor(0.16f));
+        g.setColour(infoTheme.keyInk);
+        g.drawText("INFO", cap.translated(0, -0.3f), juce::Justification::centred, false);
+    };
     infoOverlay = std::make_unique<vfd::InfoOverlay>("BACK-SCRATCH", infoTheme,
         BinaryData::VfdLogo_svg, BinaryData::VfdLogo_svgSize, regularTypeface);
     infoButton->onClick = [this] { infoOverlay->open(infoButton.get()); };
@@ -270,18 +312,15 @@ BackScratchEditor::BackScratchEditor(BackScratchProcessor& owner)
                     maximumEditorWidth, maximumEditorWidth * editorHeight / editorWidth);
     if (auto* constrainer = getConstrainer()) constrainer->setFixedAspectRatio(double(editorWidth) / editorHeight);
     int width = initialEditorWidth();
-    // A size chosen from the Size menu is saved with the project. Reopen at it,
-    // or at the largest choice below it that fits this display.
-    if (const float saved = owner.editorScale(); saved > 0.0f) {
-        const auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
-        for (auto choice = sizeChoices.rbegin(); choice != sizeChoices.rend(); ++choice) {
-            if (*choice > saved || (display != nullptr && !sizeFits(*choice, display->userBounds))) continue;
-            width = juce::roundToInt(editorWidth * *choice);
-            break;
-        }
-    }
+    // Reopen the exact saved size; only a manual SIZE choice changes it.
+    if (const float saved = owner.editorScale(); saved > 0.0f)
+        width = juce::roundToInt(editorWidth * saved);
     setSize(width, juce::roundToInt(width * double(editorHeight) / editorWidth));
     setTitle(juce::String::fromUTF8("BACK-SCRATCH — live scratch variations"));
+    for (int channel = 0; channel < 2; ++channel) {
+        scratchProcessor.consumeOutputPeak(channel); // discard history from before this window opened
+        meterLevels[size_t(channel)] = scratchProcessor.outputPeak(channel);
+    }
     startTimerHz(30);
     // No child takes the keyboard (the knob, INFO key and tooltip); the INFO
     // page and open menus are allowed to while they are showing.
@@ -297,6 +336,8 @@ BackScratchEditor::~BackScratchEditor()
 {
     stopTimer();
     closeEditMenu();
+    if (saveWindow) saveWindow->exitModalState(0);
+    tooltipWindow.reset();
     finishGridGesture(false);
     if (draggingBar != Control::none)
         if (const auto bar = barFor(draggingBar))
@@ -316,25 +357,24 @@ juce::Rectangle<float> BackScratchEditor::controlBounds(Control control) noexcep
         case Control::phraseLock: return rectangle(569, 651, 44, 44);
         case Control::dotted:   return rectangle(633, 651, 117, 44);
         case Control::triplet:  return rectangle(765, 651, 119, 44);
-        case Control::shiftLeft: return rectangle(520, 520, 34, 28);
-        case Control::shiftRight: return rectangle(570, 520, 34, 28);
-        // Random preset, previous and next: one row of keys, 9 apart. The random
-        // key lines up under the eraser; the name field ends at its chevron.
-        case Control::randomPreset: return rectangle(736, 251, 47, 47);
-        case Control::previous: return rectangle(792, 251, 47, 47);
-        case Control::next:     return rectangle(848, 251, 47, 47);
-        case Control::presets:  return rectangle(229, 236, 490, 68);
-        case Control::save:     return rectangle(596, 99, 140, 37);
-        case Control::load:     return rectangle(749, 99, 140, 37);
-        case Control::pencil:   return rectangle(476, 195, 112, 38);
-        case Control::drawOptions: return rectangle(588, 195, 26, 38);
+        case Control::shiftLeft: return rectangle(518, 515, 38, 38);
+        case Control::shiftRight: return rectangle(568, 515, 38, 38);
+        // Keep the audit actions beside the original hero name, with 9-unit gaps.
+        case Control::randomPreset: return rectangle(654, 251, 47, 47);
+        case Control::previous: return rectangle(710, 251, 47, 47);
+        case Control::next:     return rectangle(766, 251, 47, 47);
+        case Control::presets:  return rectangle(229, 236, 416, 68);
+        case Control::save:     return rectangle(822, 251, 73, 47);
+        case Control::load:     return rectangle(596, 99, 293, 38);
+        case Control::pencil:   return rectangle(476, 195, 100, 38);
+        case Control::drawOptions: return rectangle(576, 195, 38, 38);
         case Control::shapes:   return rectangle(622, 195, 106, 38);
         case Control::eraser:   return rectangle(736, 195, 42, 38);
         case Control::undo:     return rectangle(804, 195, 42, 38);
         case Control::redo:     return rectangle(852, 195, 42, 38);
         // Screen soft keys below the display, where the 0.10 "01 / 75" counter sat.
-        case Control::pagePattern: return rectangle(618, 519, 134, 30);
-        case Control::pagePerform: return rectangle(758, 519, 136, 30);
+        case Control::pagePattern: return rectangle(618, 515, 134, 38);
+        case Control::pagePerform: return rectangle(758, 515, 136, 38);
         // PERFORM page, inside the graph area (230, 314, 664, 180).
         case Control::engage:   return rectangle(236, 318, 150, 52);
         case Control::quantize: return rectangle(394, 318, 118, 52);
@@ -347,7 +387,7 @@ juce::Rectangle<float> BackScratchEditor::controlBounds(Control control) noexcep
         case Control::slotA: case Control::slotB: case Control::slotC: case Control::slotD:
         case Control::slotE: case Control::slotF: case Control::slotG: case Control::slotH: {
             const int slot = static_cast<int>(control) - static_cast<int>(Control::slotA);
-            return rectangle(236.0f + slot * 38.0f, 438, 34, 52);
+            return rectangle(234.0f + slot * 38.0f, 438, 38, 52);
         }
         case Control::chain:    return rectangle(546, 438, 108, 52);
         case Control::split:    return rectangle(662, 438, 110, 52);
@@ -369,8 +409,7 @@ bool BackScratchEditor::isControlVisible(Control control) const noexcept
 
 bool BackScratchEditor::sizeFits(float scale, juce::Rectangle<float> userArea) noexcept
 {
-    const float width = std::round(editorWidth * scale), height = std::round(editorHeight * scale);
-    return width <= userArea.getWidth() && height + 60.0f <= userArea.getHeight();
+    return vfd::ui::sizeFits({editorWidth, editorHeight}, scale, userArea.toNearestInt());
 }
 
 void BackScratchEditor::applyScale(float scale)
@@ -385,16 +424,13 @@ void BackScratchEditor::showSizeMenu()
     menu.addSectionHeader("SIZE");
     const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect(getScreenBounds());
     const float current = static_cast<float>(getWidth()) / editorWidth;
-    for (std::size_t index = 0; index < sizeChoices.size(); ++index) {
-        const float scale = sizeChoices[index];
-        const bool fits = display == nullptr || sizeFits(scale, display->userBounds);
-        menu.addItem(static_cast<int>(index) + 1, juce::String(juce::roundToInt(scale * 100.0f)) + "%", fits,
-                     std::abs(current - scale) < 0.01f);
-    }
+    const auto workArea = display ? display->userArea : getScreenBounds();
+    vfd::ui::addSizeMenuItems(menu, {editorWidth, editorHeight}, workArea, juce::roundToInt(current * 100));
     const auto safe = juce::Component::SafePointer<BackScratchEditor>(this);
-    showEditMenu(menu, Control::none, [safe](int result) {
-        if (safe == nullptr || result < 1 || result > static_cast<int>(sizeChoices.size())) return;
-        safe->applyScale(sizeChoices[static_cast<std::size_t>(result - 1)]);
+    showEditMenu(menu, Control::none, [safe, workArea](int result) {
+        if (!safe) return;
+        const int percent = result == 1000 ? vfd::ui::largestFittingSize({editorWidth, editorHeight}, workArea) : result;
+        if (percent == 90 || percent == 100 || percent == 125 || percent == 150) safe->applyScale(percent / 100.0f);
     });
 }
 
@@ -455,9 +491,17 @@ juce::AffineTransform BackScratchEditor::designToEditor() const noexcept
 
 void BackScratchEditor::resized()
 {
+    static_cast<DurationKnobLookAndFeel*>(knobLookAndFeel.get())->setTooltipScale(
+        static_cast<float>(getWidth()) / editorWidth);
+    // A visible native tooltip retains its old bounds until the hover changes.
+    // Dismiss it so the next tip measures and paints at the same new scale.
+    if (tooltipWindow) tooltipWindow->hideTip();
     durationKnob.setBounds(controlBounds(Control::phraseDuration).transformedBy(designToEditor()).toNearestInt());
-    if (infoButton) infoButton->setBounds(infoKeyBounds.transformedBy(designToEditor()).toNearestInt());
-    if (infoOverlay) infoOverlay->setBounds(getLocalBounds());
+    if (infoButton) infoButton->setBounds(typeRestore::infoKey().transformedBy(designToEditor()).toNearestInt());
+    if (infoOverlay) infoOverlay->setEditorBounds(getLocalBounds(), {editorWidth, editorHeight});
+    if (saveWindow)
+        if (auto* panel = dynamic_cast<typeRestore::PresetSavePanel*>(saveWindow->getContentComponent()))
+            panel->setEditorScale(static_cast<float>(getWidth()) / editorWidth);
     enclosureCache = {};
 }
 
@@ -489,14 +533,12 @@ std::optional<BackScratchEditor::Bar> BackScratchEditor::barFor(Control control)
     return std::nullopt;
 }
 
-void BackScratchEditor::dragBar(Control control, juce::Point<float> point)
+void BackScratchEditor::dragBar(Control control, juce::Point<float> point, bool shift)
 {
     const auto bar = barFor(control);
     if (!bar) return;
     const float width = controlBounds(control).getWidth() - 24.0f;
-    const float fine = juce::ModifierKeys::currentModifiers.isShiftDown() ? 0.25f : 1.0f;
-    const float value = std::clamp(barStartValue + (point.x - barStartPoint.x) / width * (bar->high - bar->low) * fine,
-                                   bar->low, bar->high);
+    const float value = bar->low + float(barDrag.drag(point.x, shift, width)) * (bar->high - bar->low);
     if (auto* parameter = scratchProcessor.parameters().getParameter(bar->id))
         parameter->setValueNotifyingHost(parameter->convertTo0to1(value));
     repaint();
@@ -506,12 +548,25 @@ void BackScratchEditor::drawText(juce::Graphics& g, const juce::String& text, ju
                                 float size, juce::Colour colour, juce::Justification align, bool italic) const
 {
     g.setColour(colour);
-    g.setFont(juce::Font(juce::FontOptions(italic ? italicTypeface : regularTypeface).withHeight(size)));
-    g.drawFittedText(text, box.toNearestInt(), align, 1, 0.72f);
+    g.setFont(typeRestore::font(italic ? italicTypeface : regularTypeface, size));
+    // Ellipsize long names without squeezing the approved letterforms.
+    g.drawText(text, box, align, true);
+}
+
+void BackScratchEditor::drawNumber(juce::Graphics& g, const juce::String& text, juce::Rectangle<float> box,
+                                   float size, juce::Colour colour, juce::Justification align) const
+{
+    drawText(g, text, box, size, colour, align);
+}
+
+void BackScratchEditor::repaintDesign(juce::Rectangle<float> box)
+{
+    repaint(box.transformedBy(designToEditor()).getSmallestIntegerContainer());
 }
 
 void BackScratchEditor::showStatus(const juce::String& text, bool error)
 {
+    idlePolicy.userInput(vfd::ui::monotonicMs());
     statusLine = text;
     statusIsError = error;
     repaint();
@@ -519,9 +574,7 @@ void BackScratchEditor::showStatus(const juce::String& text, bool error)
 
 juce::Rectangle<float> BackScratchEditor::statusBounds(bool perform, bool twoLines) noexcept
 {
-    // One line sits just above the preset name. Two lines reach up into the
-    // glass margin above it (the screen starts at y 181); on PATTERN the
-    // drawing tools to the right share the row.
+    // The small category/status eyebrow sits above the hero name, beside the tools.
     const float width = perform ? 664.0f : 232.0f;
     return twoLines ? rectangle(230, 195, width, 38) : rectangle(230, 207, width, 26);
 }
@@ -545,7 +598,8 @@ juce::StringArray BackScratchEditor::statusLayout(const juce::Font& font, const 
         if (score < bestScore) { bestScore = score; best = space; }
     }
     if (best < 0) return {text};
-    return {text.substring(0, best).trimEnd(), text.substring(best + 1).trimStart()};
+    return {vfd::ui::fittedLabel(text.substring(0, best).trimEnd(), {}, font, width),
+            vfd::ui::fittedLabel(text.substring(best + 1).trimStart(), {}, font, width)};
 }
 
 void BackScratchEditor::drawStatus(juce::Graphics& g, const juce::String& text, juce::Colour colour) const
@@ -554,17 +608,13 @@ void BackScratchEditor::drawStatus(juce::Graphics& g, const juce::String& text, 
     const auto lines = statusLayout(font, text, performPage);
     g.setColour(colour);
     g.setFont(font);
-    // Never squeezed below 90%: only a line still too long after wrapping
-    // (a very long file name) ends in an ellipsis.
     if (lines.size() == 1) {
-        g.drawFittedText(text, statusBounds(performPage, false).toNearestInt(), juce::Justification::centredLeft, 1,
-                         statusMinimumScale);
+        vfd::ui::drawLabel(g, text, {}, statusBounds(performPage, false), font, juce::Justification::centredLeft);
         return;
     }
     auto box = statusBounds(performPage, true).withSizeKeepingCentre(statusBounds(performPage, true).getWidth(), 32.0f);
     for (const auto& line : lines)
-        g.drawFittedText(line, box.removeFromTop(16.0f).toNearestInt(), juce::Justification::centredLeft, 1,
-                         statusMinimumScale);
+        vfd::ui::drawLabel(g, line, {}, box.removeFromTop(16), font, juce::Justification::centredLeft);
 }
 
 void BackScratchEditor::paintEnclosure(juce::Graphics& g)
@@ -610,17 +660,17 @@ void BackScratchEditor::paint(juce::Graphics& g)
 
 void BackScratchEditor::drawPresetBrowser(juce::Graphics& g, const BackScratchProcessor::DisplayState& display)
 {
-    for (const auto control : {Control::save, Control::load}) {
-        const auto box = controlBounds(control);
+    for (const auto control : {Control::load}) {
+        const auto box = keyArtBounds(control);
         const bool active = hovered == control;
         if (active) {
-            g.setColour(cream.withAlpha(pressed == control ? 0.20f : 0.10f));
+            g.setColour(cream.withAlpha(0.10f));
             g.fillRoundedRectangle(box, 7.0f);
         }
-        drawText(g, control == Control::save ? "SAVE" : "LOAD", box, 19, active ? cyan : cream);
+        drawText(g, "LOAD", box, 19, active ? cyan : cream);
+        vfd::ui::paintHeld(g, box, pressed == control && hovered == control);
     }
-    g.setColour(cream.withAlpha(0.18f));
-    g.drawVerticalLine(742, 105, 131);
+
     const bool generated = display.generated;
     const auto& preset = factoryPresets()[static_cast<size_t>(display.factoryIndex)];
     const bool usingLiveInput = display.playing && display.scratchActive && !display.historyReady;
@@ -660,48 +710,34 @@ void BackScratchEditor::drawPresetBrowser(juce::Graphics& g, const BackScratchPr
                             : sameIdentity ? scratchProcessor.currentPresetName()
                             : display.edited ? juce::String("Edited Scratch")
                             : generated ? juce::String("New Scratch") : juce::String(preset.name);
-    if (generated && name.startsWith("New Scratch /")) name = "New Scratch";
-    drawText(g, name, rectangle(229, 241, 467, 58), 38, cream,
-             juce::Justification::centredLeft, true);
-    if (hovered == Control::presets) {
-        g.setColour(cyan.withAlpha(0.5f));
-        g.drawHorizontalLine(303, 230, 691);
-    }
+    if (editPreview || name == "Edited Scratch") name += " *";
+    const auto nameBox = typeRestore::presetName();
+    const auto dropdown = typeRestore::presetDropdown();
+    g.setColour(cream);
+    g.setFont(typeRestore::font(italicTypeface, typeRestore::presetHeight));
+    g.drawText(name, nameBox, juce::Justification::centredLeft, true);
     juce::Path chevron;
-    chevron.startNewSubPath(699, 268); chevron.lineTo(707, 276); chevron.lineTo(715, 268);
-    g.setColour(cyan);
-    g.strokePath(chevron, juce::PathStrokeType(2.0f));
-    for (const auto control : {Control::randomPreset, Control::previous, Control::next}) {
-        const auto box = controlBounds(control);
+    const auto c = dropdown.getCentre();
+    chevron.startNewSubPath(c.x - 6, c.y - 3); chevron.lineTo(c.x, c.y + 3); chevron.lineTo(c.x + 6, c.y - 3);
+    g.setColour(cyan); g.strokePath(chevron, juce::PathStrokeType(2));
+    vfd::ui::paintHeld(g, dropdown, pressed == Control::presets && hovered == Control::presets);
+    for (const auto control : {Control::randomPreset, Control::previous, Control::next, Control::save}) {
+        const auto box = keyArtBounds(control);
         g.setColour(cyan.withAlpha(hovered == control ? 0.18f : 0.05f));
         g.fillRoundedRectangle(box, 9.0f);
         g.setColour(cream.withAlpha(0.22f));
         g.drawRoundedRectangle(box, 9.0f, 1.0f);
+        vfd::ui::paintHeld(g, box, pressed == control && hovered == control);
+        if (control == Control::save) {
+            drawText(g, "SAVE", box, 19, hovered == control ? cyan : cream);
+            continue;
+        }
         const auto c = box.getCentre();
         juce::Path arrow;
         g.setColour(cream);
         if (control == Control::randomPreset) {
-            // Shuffle: two scratch curves crossing, each ending in an arrowhead;
-            // the rising one passes under. Randomize's die makes a new pattern,
-            // this key picks one of the stored presets.
-            const juce::PathStrokeType stroke(2.3f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
-            juce::Path under;
-            for (const float d : {1.0f, -1.0f}) {
-                auto& strand = d > 0.0f ? arrow : under;
-                strand.startNewSubPath(c.x - 11, c.y - d * 6);
-                strand.cubicTo(c.x - 3, c.y - d * 6, c.x + 1, c.y + d * 6, c.x + 10, c.y + d * 6);
-                arrow.startNewSubPath(c.x + 6.5f, c.y + d * 2.5f);
-                arrow.lineTo(c.x + 10, c.y + d * 6);
-                arrow.lineTo(c.x + 6.5f, c.y + d * 9.5f);
-            }
-            g.strokePath(arrow, stroke);
-            juce::Path gap;
-            gap.addRectangle(box);
-            gap.addEllipse(c.x - 4.5f, c.y - 3.6f, 7.2f, 7.2f);
-            gap.setUsingNonZeroWinding(false);
-            juce::Graphics::ScopedSaveState state(g);
-            g.reduceClipRegion(gap);
-            g.strokePath(under, stroke);
+            vfd::ui::drawShuffle(g, box.reduced(12), cream);
+            vfd::ui::paintHeld(g, box, pressed == control && hovered == control);
             continue;
         }
         const float direction = control == Control::previous ? -1.0f : 1.0f;
@@ -716,25 +752,27 @@ void BackScratchEditor::drawEditTools(juce::Graphics& g)
 {
     for (const auto control : {Control::pencil, Control::drawOptions, Control::shapes,
                                Control::eraser, Control::undo, Control::redo}) {
-        const auto box = controlBounds(control);
+        const auto box = keyArtBounds(control);
         const bool selected = editTool == control || (control == Control::drawOptions && editTool == Control::pencil);
         const bool enabled = control == Control::undo ? scratchProcessor.canUndoPatternEdit()
             : control == Control::redo ? scratchProcessor.canRedoPatternEdit() : true;
         const bool down = pressed == control && hovered == control;
         const bool split = control == Control::pencil || control == Control::drawOptions;
-        g.setColour(cyan.withAlpha(selected ? 0.20f : down ? 0.15f : hovered == control && enabled ? 0.10f : 0.025f));
+        g.setColour(cyan.withAlpha(selected ? 0.20f : hovered == control && enabled ? 0.10f : 0.025f));
         if (split) {
             juce::Graphics::ScopedSaveState clip(g);
             g.reduceClipRegion(box.toNearestInt());
-            g.fillRoundedRectangle(controlBounds(Control::pencil).getUnion(controlBounds(Control::drawOptions)), 7.0f);
+            g.fillRoundedRectangle(keyArtBounds(Control::pencil).getUnion(keyArtBounds(Control::drawOptions)), 7.0f);
             g.setColour((selected ? cyan : cream).withAlpha(selected ? 0.65f : 0.16f));
-            g.drawRoundedRectangle(controlBounds(Control::pencil).getUnion(controlBounds(Control::drawOptions)).reduced(0.5f), 6.5f, 1.0f);
+            g.drawRoundedRectangle(keyArtBounds(Control::pencil).getUnion(keyArtBounds(Control::drawOptions)).reduced(0.5f), 6.5f, 1.0f);
         } else {
             g.fillRoundedRectangle(box, 7.0f);
             g.setColour((selected ? cyan : cream).withAlpha(selected ? 0.65f : enabled ? 0.16f : 0.06f));
             g.drawRoundedRectangle(box.reduced(0.5f), 6.5f, 1.0f);
         }
-        const auto colour = (selected ? cyan : cream).withAlpha(enabled ? 0.95f : 0.22f);
+        vfd::ui::paintHeld(g, box, down);
+        const bool historyKey = control == Control::undo || control == Control::redo;
+        const auto colour = (selected ? cyan : cream).withAlpha(historyKey ? (enabled ? 0.70f : 0.30f) : 1.0f);
         g.setColour(colour);
         const auto c = (control == Control::pencil ? juce::Point<float>(box.getX() + 20, box.getCentreY())
                                                     : box.getCentre()).translated(0, down ? 1.0f : 0.0f);
@@ -905,7 +943,7 @@ void BackScratchEditor::drawPattern(juce::Graphics& g, const BackScratchProcesso
             : (display.playing && !display.cycleActive ? juce::String("WAITING / ") : juce::String())
               + "PLAYS " + playEveryText(display.every, display.durationChoice);
         // A small screen label on its own dark plate, readable over any curve.
-        const juce::Font font(juce::FontOptions(regularTypeface).withHeight(14.0f));
+        const auto font = typeRestore::font(regularTypeface, 14);
         const float width = juce::GlyphArrangement::getStringWidth(font, text) + 18.0f;
         const auto plate = rectangle(graph.getRight() - width - 6.0f, graph.getY() + 6.0f, width, 22.0f);
         g.setColour(deep.withAlpha(0.88f));
@@ -958,24 +996,26 @@ void BackScratchEditor::drawPageTabs(juce::Graphics& g, const BackScratchProcess
     g.setColour(cyan.withAlpha(0.17f));
     g.drawHorizontalLine(519, 230, 894);
     drawText(g, "PHRASE", rectangle(230, 522, 89, 25), 15, cream.withAlpha(0.55f), juce::Justification::centredLeft);
-    drawText(g, BackScratchProcessor::durationLabel(display.durationChoice, display.timingChoice).toUpperCase(),
+    drawNumber(g, BackScratchProcessor::durationLabel(display.durationChoice, display.timingChoice).toUpperCase(),
              rectangle(327, 520, 183, 27), 18, cyan, juce::Justification::centredLeft);
     // Two screen soft keys: the pattern graph and the PERFORM controls.
     for (const auto control : {Control::pagePattern, Control::pagePerform}) {
-        const auto box = controlBounds(control).reduced(2.0f, 3.0f);
+        const auto box = keyArtBounds(control);
         const bool on = (control == Control::pagePerform) == performPage;
         g.setColour(cyan.withAlpha(on ? 0.16f : hovered == control ? 0.09f : 0.03f));
         g.fillRoundedRectangle(box, 6.0f);
         g.setColour((on ? cyan : cream).withAlpha(on ? 0.6f : 0.18f));
         g.drawRoundedRectangle(box, 6.0f, 1.0f);
         drawText(g, control == Control::pagePattern ? "PATTERN" : "PERFORM", box, 15, on ? cyan : cream.withAlpha(0.7f));
+        vfd::ui::paintHeld(g, box, pressed == control && hovered == control);
     }
     for (const auto control : {Control::shiftLeft, Control::shiftRight}) {
-        const auto box = controlBounds(control);
+        const auto box = keyArtBounds(control);
         if (hovered == control || pressed == control) {
-            g.setColour(cyan.withAlpha(pressed == control ? 0.18f : 0.08f));
+            g.setColour(cyan.withAlpha(0.08f));
             g.fillRoundedRectangle(box, 5.0f);
         }
+        vfd::ui::paintHeld(g, box, pressed == control && hovered == control);
         const auto centre = box.getCentre();
         const float direction = control == Control::shiftLeft ? -1.0f : 1.0f;
         juce::Path arrow;
@@ -992,18 +1032,20 @@ void BackScratchEditor::drawPerformPage(juce::Graphics& g, const BackScratchProc
 {
     auto& processor = scratchProcessor;
     const auto plate = [&](Control control) {
-        const auto box = controlBounds(control);
+        const auto box = keyArtBounds(control);
         const bool over = hovered == control, down = pressed == control && over;
-        g.setColour(cyan.withAlpha(down ? 0.15f : over ? 0.09f : 0.04f));
+        g.setColour(control == Control::split || (control >= Control::slotA && control <= Control::slotH) ? deep : cyan.withAlpha(over ? 0.09f : 0.04f));
         g.fillRoundedRectangle(box, 7.0f);
         g.setColour(cream.withAlpha(over ? 0.34f : 0.16f));
         g.drawRoundedRectangle(box.reduced(0.5f), 6.5f, 1.0f);
+        vfd::ui::paintHeld(g, box, down);
         return box;
     };
     const auto labelled = [&](Control control, const juce::String& label, const juce::String& value, bool dim = false) {
         const auto box = plate(control);
         drawText(g, label, box.withTrimmedTop(5).withHeight(17).reduced(8, 0), 14, cream.withAlpha(0.55f));
-        drawText(g, value, box.withTrimmedTop(21).withHeight(27).reduced(6, 0), 19, dim ? cream.withAlpha(0.35f) : cyan);
+        drawNumber(g, value, box.withTrimmedTop(21).withHeight(27).reduced(6, 0), 19,
+                   dim ? cream.withAlpha(0.35f) : cyan);
     };
     const auto led = [&](juce::Point<float> centre, juce::Colour colour, bool glow) {
         g.setColour(burgundy.withAlpha(0.8f));
@@ -1024,7 +1066,7 @@ void BackScratchEditor::drawPerformPage(juce::Graphics& g, const BackScratchProc
         const bool heard = display.engaged;
         const bool waiting = wanted != heard;
         const auto amber = juce::Colour::fromRGB(255, 176, 64);
-        led({box.getX() + 22.0f, box.getCentreY()}, waiting ? (blink < 8 ? amber : burgundy.brighter(0.2f)) : heard ? lime : burgundy.brighter(0.15f),
+        led({box.getX() + 22.0f, box.getCentreY()}, waiting ? amber : heard ? lime : burgundy.brighter(0.15f),
             heard || waiting);
         drawText(g, "ENGAGE", rectangle(box.getX() + 38, box.getY() + 6, box.getWidth() - 44, 24), 19,
                  heard ? cream : cream.withAlpha(0.7f), juce::Justification::centredLeft);
@@ -1057,7 +1099,7 @@ void BackScratchEditor::drawPerformPage(juce::Graphics& g, const BackScratchProc
                                                      : juce::String(juce::roundToInt(value)) + "%";
         drawText(g, control == Control::mix ? "MIX" : control == Control::depth ? "DEPTH" : "OUTPUT",
                  rectangle(box.getX() + 12, box.getY() + 5, 90, 22), 15, cream.withAlpha(0.6f), juce::Justification::centredLeft);
-        drawText(g, text, rectangle(box.getRight() - 112, box.getY() + 4, 100, 24), 19, cyan, juce::Justification::centredRight);
+        drawNumber(g, text, rectangle(box.getRight() - 112, box.getY() + 4, 100, 24), 19, cyan, juce::Justification::centredRight);
         const auto track = rectangle(box.getX() + 12, box.getY() + 34, box.getWidth() - 24, 8);
         g.setColour(cream.withAlpha(0.10f));
         g.fillRoundedRectangle(track, 4.0f);
@@ -1097,17 +1139,17 @@ void BackScratchEditor::drawPerformPage(juce::Graphics& g, const BackScratchProc
     }
     static constexpr std::array<const char*, 4> chains {"OFF", "A-B", "A-D", "A-H"};
     labelled(Control::chain, "CHAIN", chains[static_cast<size_t>(std::clamp(choice("slotChain"), 0, 3))]);
-    static constexpr std::array<const char*, 4> splits {"120 HZ", "160 HZ", "200 HZ", "300 HZ"};
+    static constexpr std::array<const char*, 4> splits {"120 Hz", "160 Hz", "200 Hz", "300 Hz"};
     labelled(Control::split, "SUB SPLIT", splits[static_cast<size_t>(std::clamp(choice("subSplit"), 0, 3))], !processor.keepSub());
     const int mode = processor.historyMode();
-    const auto seconds = juce::String(juce::roundToInt(processor.historySeconds())) + " S";
+    const auto seconds = juce::String(juce::roundToInt(processor.historySeconds())) + " s";
     labelled(Control::history, "HISTORY", mode == 0 ? "AUTO " + seconds : seconds);
 }
 
 void BackScratchEditor::drawPhraseControls(juce::Graphics& g)
 {
     drawText(g, "LENGTH", rectangle(291, 620, 232, 28), 22, burgundy.darker(0.3f));
-    drawText(g, scratchProcessor.phraseDurationLabel().toUpperCase(), rectangle(281, 953, 254, 32),
+    drawNumber(g, scratchProcessor.phraseDurationLabel().toUpperCase(), rectangle(281, 953, 254, 32),
              26, burgundy.darker(0.3f));
     const auto box = controlBounds(Control::phraseLock);
     const bool locked = scratchProcessor.phraseLocked();
@@ -1117,6 +1159,7 @@ void BackScratchEditor::drawPhraseControls(juce::Graphics& g)
     }
     g.setColour(burgundy.withAlpha(locked ? 1.0f : 0.65f));
     drawLock(g, box.getCentre(), locked);
+    vfd::ui::paintHeld(g, box, pressed == Control::phraseLock && hovered == Control::phraseLock);
     for (const auto control : {Control::dotted, Control::triplet}) {
         const auto button = controlBounds(control);
         const int timing = control == Control::dotted ? 1 : 2;
@@ -1124,8 +1167,8 @@ void BackScratchEditor::drawPhraseControls(juce::Graphics& g)
         const bool down = pressed == control && hovered == control;
         g.setColour(burgundy.withAlpha(0.12f));
         g.fillRoundedRectangle(button.translated(0, 2), 9.0f);
-        g.setGradientFill(juce::ColourGradient(cream.withAlpha(down ? 0.28f : on ? 0.68f : 0.44f),
-                                              button.getTopLeft(), cream.withAlpha(down ? 0.38f : 0.25f),
+        g.setGradientFill(juce::ColourGradient(cream.withAlpha(on ? 0.68f : 0.44f),
+                                              button.getTopLeft(), cream.withAlpha(0.25f),
                                               button.getBottomLeft(), false));
         g.fillRoundedRectangle(button, 9.0f);
         g.setColour(cream.withAlpha(hovered == control ? 0.85f : 0.42f));
@@ -1141,6 +1184,7 @@ void BackScratchEditor::drawPhraseControls(juce::Graphics& g)
         g.fillEllipse(lamp);
         drawText(g, control == Control::dotted ? "DOTTED" : "TRIPLET", button.withTrimmedLeft(27).withTrimmedRight(6),
                  17, burgundy.darker(0.35f));
+        vfd::ui::paintHeld(g, button, down);
     }
 }
 
@@ -1153,7 +1197,7 @@ void BackScratchEditor::drawRandomize(juce::Graphics& g)
         g.fillRoundedRectangle(box.reduced(6), 23.0f);
     }
     const float offset = down ? 2.0f : 0.0f;
-    drawDice(g, {box.getCentreX(), box.getY() + 45 + offset}, 45.0f);
+    vfd::ui::drawDie(g, rectangle(box.getCentreX() - 22.5f, box.getY() + 22.5f + offset, 45, 45), lime, midnight);
     drawText(g, "RANDOMIZE", rectangle(box.getX() + 12, box.getBottom() - 60 + offset, box.getWidth() - 24, 41),
              32, midnight, juce::Justification::centred, true);
 }
@@ -1161,7 +1205,7 @@ void BackScratchEditor::drawRandomize(juce::Graphics& g)
 void BackScratchEditor::drawSubChoice(juce::Graphics& g)
 {
     const bool on = scratchProcessor.keepSub();
-    drawText(g, "KEEP SUB", rectangle(228, 1040, 276, 36), 22, burgundy.darker(0.3f), juce::Justification::centredLeft);
+    drawText(g, vfd::ui::words::subSafe, rectangle(228, 1040, 276, 36), 22, burgundy.darker(0.3f), juce::Justification::centredLeft);
     const auto track = rectangle(229, 1099, 125, 45);
     g.setColour(cream.withAlpha(0.6f));
     g.fillRoundedRectangle(track.expanded(2), 24.0f);
@@ -1180,22 +1224,23 @@ void BackScratchEditor::drawSubChoice(juce::Graphics& g)
         g.setColour(burgundy.withAlpha(0.15f));
         g.drawRoundedRectangle(controlBounds(Control::keepSub).reduced(3), 11.0f, 1.0f);
     }
+    vfd::ui::paintHeld(g, controlBounds(Control::keepSub), pressed == Control::keepSub && hovered == Control::keepSub);
 }
 
 void BackScratchEditor::drawFooter(juce::Graphics& g, const BackScratchProcessor::DisplayState& display)
 {
     const bool playing = display.playing;
     const bool bypassed = scratchProcessor.parameters().getRawParameterValue("bypass")->load() > 0.5f;
-    drawText(g, juce::String(display.tempoBpm, 0) + " BPM", rectangle(581, 1056, 145, 26),
+    drawNumber(g, juce::String(display.tempoBpm, 0) + " BPM", rectangle(581, 1056, 145, 26),
              18, cream, juce::Justification::centredLeft);
     drawText(g, bypassed ? "BYPASS" : playing ? "SYNC" : "READY", rectangle(779, 1056, 112, 26),
              16, playing && !bypassed ? lime : cyan, juce::Justification::centredRight);
     for (int channel = 0; channel < 2; ++channel) {
         drawText(g, channel == 0 ? "L" : "R", rectangle(581, 1103 + channel * 24.0f, 23, 18),
                  14, cream.withAlpha(0.65f), juce::Justification::centredLeft);
-        const float level = std::clamp(scratchProcessor.outputPeak(channel), 0.0f, 1.0f);
+        const float level = std::clamp(meterLevels[static_cast<size_t>(channel)], 0.0f, 1.0f);
         for (int bar = 0; bar < 14; ++bar) {
-            g.setColour(bar < level * 14.0f ? cyan : cream.withAlpha(0.10f));
+            g.setColour(bar < auditUi::meterSegments(level) ? cyan : cream.withAlpha(0.10f));
             g.fillRect(rectangle(612 + bar * 19.5f, 1106 + channel * 24.0f, 14, 12));
         }
     }
@@ -1209,18 +1254,61 @@ void BackScratchEditor::timerCallback()
             || current.gridOffset != editPreview->gridOffset)
             finishGridGesture(false);
     }
-    flash = std::max(0.0f, flash - static_cast<float>(getTimerInterval()) * 0.0024f);
-    blink = (blink + 1) % 16;
-    // Very short triplet phrases need the faster display cadence. Keep using
-    // the published audio frame; predicting a future playhead can run ahead
-    // of playback or show an automation change before it reaches the output.
-    const int frameInterval = scratchProcessor.isTransportPlaying() ? 1000 / 60 : 1000 / 30;
-    if (getTimerInterval() != frameInterval) startTimer(frameInterval);
-    repaint();
+    const auto now = vfd::ui::monotonicMs();
+    const auto elapsed = lastTickMs == 0 ? 33.0 : double(now - lastTickMs);
+    lastTickMs = now;
+    const auto nextFlash = auditUi::flashAt(flashStarted, now);
+    if (nextFlash != flash) { flash = nextFlash; repaintDesign(controlBounds(Control::randomize)); }
+    bool metersChanged = false;
+    for (size_t channel = 0; channel < meterLevels.size(); ++channel) {
+        const auto next = auditUi::meterRelease(meterLevels[channel], scratchProcessor.consumeOutputPeak(int(channel)), elapsed);
+        // Invalidate only a changed segment, including the final settled frame.
+        metersChanged = metersChanged || auditUi::meterSegments(next) != auditUi::meterSegments(meterLevels[channel]);
+        meterLevels[channel] = next;
+    }
+    if (metersChanged) repaintDesign(rectangle(580, 1095, 316, 63));
+    const auto d = scratchProcessor.displayState();
+    const bool moving = scratchProcessor.audioRunning() && idlePolicy.markersMoving(scratchProcessor.uiAudioActivity(), now);
+    std::uint64_t signature = 1469598103934665603ULL;
+    const auto hash = [&signature](const auto& value) {
+        const auto* bytes = reinterpret_cast<const unsigned char*>(&value);
+        for (size_t i = 0; i < sizeof(value); ++i) signature = (signature ^ bytes[i]) * 1099511628211ULL;
+    };
+    for (auto* parameter : scratchProcessor.getParameters()) hash(parameter->getValue());
+    hash(scratchProcessor.currentPresetName().hashCode64()); hash(scratchProcessor.historyMode());
+    hash(scratchProcessor.historySeconds()); hash(scratchProcessor.canUndoPatternEdit()); hash(scratchProcessor.canRedoPatternEdit());
+    if (signature != controlSignature) {
+        controlSignature = signature;
+        repaintDesign(rectangle(222, 181, 680, 378));
+        repaintDesign(rectangle(220, 605, 673, 394));
+        repaintDesign(rectangle(220, 1034, 674, 130));
+    }
+    signature = 1469598103934665603ULL;
+    hash(d.playing); hash(d.engaged); hash(d.historyReady); hash(d.scratchActive); hash(d.cycleActive);
+    hash(d.slot); hash(juce::roundToInt(d.tempoBpm)); hash(d.barBeats); hash(d.pattern.beats); hash(d.pattern.count);
+    hash(d.pattern.gridOffset); hash(d.pattern.editingRange);
+    for (int i = 0; i < d.pattern.count; ++i) {
+        const auto& part = d.pattern.segments[size_t(i)];
+        hash(part.start); hash(part.end); hash(part.delayStart); hash(part.delayEnd);
+        hash(part.gateStart); hash(part.gateEnd); hash(part.wet); hash(part.curved); hash(part.curveStart); hash(part.curveEnd);
+    }
+    if (signature != displaySignature) {
+        displaySignature = signature;
+        repaintDesign(rectangle(222, 181, 680, 378));
+        repaintDesign(rectangle(580, 1034, 316, 56));
+    }
+    if (!performPage && moving && d.playing && d.phase != lastMarkerPhase)
+        repaintDesign(patternBounds().withHeight(204));
+    lastMarkerPhase = d.phase;
+    const int interval = idlePolicy.pollIntervalMs(isShowing());
+    if (getTimerInterval() != interval) startTimer(interval);
 }
 
 void BackScratchEditor::updateHover(juce::Point<float> p)
 {
+    const auto previous = hovered;
+    const bool previousGraph = graphHovered;
+    const auto previousPoint = graphHover;
     graphHover = designPoint(p);
     graphHovered = !performPage && patternHitTest(graphHover);
     hovered = controlAt(graphHover);
@@ -1231,7 +1319,12 @@ void BackScratchEditor::updateHover(juce::Point<float> p)
         : barFor(hovered) ? juce::MouseCursor::LeftRightResizeCursor
         : hovered == Control::none || disabled ? juce::MouseCursor::NormalCursor
                                                : juce::MouseCursor::PointingHandCursor);
-    repaint();
+    if (previous != hovered) {
+        if (previous != Control::none) repaintDesign(controlBounds(previous).expanded(2));
+        if (hovered != Control::none) repaintDesign(controlBounds(hovered).expanded(2));
+    }
+    if (editTool != Control::none && (previousGraph != graphHovered || (graphHovered && previousPoint != graphHover)))
+        repaintDesign(patternBounds().expanded(2));
 }
 
 void BackScratchEditor::mouseMove(const juce::MouseEvent& e) { updateHover(e.position); }
@@ -1239,7 +1332,7 @@ void BackScratchEditor::mouseExit(const juce::MouseEvent&) { hovered = Control::
 void BackScratchEditor::mouseDrag(const juce::MouseEvent& e)
 {
     if (draggingBar != Control::none) {
-        dragBar(draggingBar, designPoint(e.position));
+        dragBar(draggingBar, designPoint(e.position), e.mods.isShiftDown());
         return;
     }
     updateHover(e.position);
@@ -1255,12 +1348,14 @@ void BackScratchEditor::mouseDown(const juce::MouseEvent& e)
         const auto control = controlAt(designPoint(e.position));
         if (control >= Control::slotA && control <= Control::slotH)
             showSlotMenu(static_cast<int>(control) - static_cast<int>(Control::slotA));
+        else if (control == Control::phraseLock) choosePhraseLock();
         else if (control == Control::none && !editPreview)
             showSizeMenu();
         return;
     }
     if (!e.mods.isLeftButtonDown()) return;
     // hostKeys gives the editor (and only the editor) keyboard focus on a click.
+    idlePolicy.userInput(vfd::ui::monotonicMs());
     updateHover(e.position);
     if (editTool != Control::none && graphHovered) {
         pressed = Control::none;
@@ -1272,6 +1367,7 @@ void BackScratchEditor::mouseDown(const juce::MouseEvent& e)
         draggingBar = pressed;
         barStartValue = scratchProcessor.parameterValue(bar->id);
         barStartPoint = designPoint(e.position);
+        barDrag.begin(barStartPoint.x, (barStartValue - bar->low) / (bar->high - bar->low));
         if (auto* parameter = scratchProcessor.parameters().getParameter(bar->id)) parameter->beginChangeGesture();
     }
     repaint();
@@ -1288,8 +1384,9 @@ void BackScratchEditor::mouseWheelMove(const juce::MouseEvent& e, const juce::Mo
     const auto control = controlAt(designPoint(e.position));
     const auto bar = barFor(control);
     if (!bar) { juce::AudioProcessorEditor::mouseWheelMove(e, wheel); return; }
-    const float step = (bar->high - bar->low) * (wheel.deltaY > 0.0f ? 0.02f : -0.02f) * (wheel.isReversed ? -1.0f : 1.0f);
-    scratchProcessor.setValue(bar->id, std::clamp(scratchProcessor.parameterValue(bar->id) + step, bar->low, bar->high));
+    const float delta = auditUi::barWheel(wheel.deltaX, wheel.deltaY, e.mods.isShiftDown(), wheel.isInertial, wheel.isReversed);
+    if (delta == 0) return;
+    scratchProcessor.setValue(bar->id, std::clamp(scratchProcessor.parameterValue(bar->id) + delta * (bar->high - bar->low), bar->low, bar->high));
     repaint();
 }
 
@@ -1453,6 +1550,7 @@ void BackScratchEditor::finishGridGesture(bool commit)
 
 void BackScratchEditor::activate(Control control)
 {
+    idlePolicy.userInput(vfd::ui::monotonicMs());
     if (control == Control::drawOptions) {
         chooseDrawMode();
     } else if (control == Control::shapes) {
@@ -1466,6 +1564,7 @@ void BackScratchEditor::activate(Control control)
         statusLine.clear();
     } else if (control == Control::randomize) {
         scratchProcessor.randomizePattern();
+        flashStarted = vfd::ui::monotonicMs();
         flash = 1.0f;
         statusLine.clear();
     } else if (control == Control::keepSub) {
@@ -1505,6 +1604,20 @@ void BackScratchEditor::activate(Control control)
     repaint();
 }
 
+void BackScratchEditor::choosePhraseLock()
+{
+    juce::PopupMenu menu;
+    menu.addItem(1, vfd::ui::words::lock, true, scratchProcessor.phraseLocked());
+    menu.addItem(2, "Reset length to 1 bar");
+    const auto safe = juce::Component::SafePointer<BackScratchEditor>(this);
+    showEditMenu(menu, Control::phraseLock, [safe](int result) {
+        if (!safe) return;
+        if (result == 1) safe->scratchProcessor.setPhraseLocked(!safe->scratchProcessor.phraseLocked());
+        else if (result == 2) safe->scratchProcessor.setPhraseDurationChoice(3);
+        safe->repaint();
+    });
+}
+
 void BackScratchEditor::chooseChoice(Control control)
 {
     struct Spec { const char* title; const char* id; std::vector<juce::String> items; };
@@ -1513,7 +1626,7 @@ void BackScratchEditor::chooseChoice(Control control)
         if (control == Control::every) return {"PLAY THE PATTERN", "phraseEvery", {"Every phrase", "Every 2nd phrase", "Every 4th phrase", "Every 8th phrase"}};
         if (control == Control::lookback) return {"LOOK BACK", "lookback", {"Off", "1 beat", "1 bar", "2 bars", "4 bars"}};
         if (control == Control::chain) return {"SLOT CHAIN", "slotChain", {"Off (selected slot)", "A-B, one per phrase", "A-D, one per phrase", "A-H, one per phrase"}};
-        if (control == Control::split) return {"KEEP SUB SPLIT", "subSplit", {"120 Hz", "160 Hz", "200 Hz (classic)", "300 Hz"}};
+        if (control == Control::split) return {"SUB SAFE SPLIT", "subSplit", {"120 Hz", "160 Hz", "200 Hz (classic)", "300 Hz"}};
         return {"HISTORY", "", {"Automatic", "16 seconds", "32 seconds", "64 seconds", "128 seconds"}};
     }();
     juce::PopupMenu menu;
@@ -1537,19 +1650,26 @@ void BackScratchEditor::chooseChoice(Control control)
 
 void BackScratchEditor::stepPreset(int direction)
 {
-    // The arrows walk the whole factory browser in menu order, folder by
-    // folder. Without a browsed preset they start from the Classic entry of
-    // the current original recipe (what an older project is playing).
     const auto& presets = bankPresets();
-    const int count = static_cast<int>(presets.size());
-    int current = scratchProcessor.selectedBankPreset();
-    if (current < 0 || current >= count) current = classicBankIndex(scratchProcessor.selectedFactoryPreset());
+    const int factories = static_cast<int>(presets.size());
+    std::vector<juce::File> users;
+    for (const auto& folder : userPresetFolders()) users.insert(users.end(), folder.second.begin(), folder.second.end());
+    const int count = factories + int(users.size());
+    int current = -1;
+    if (userPresetFile != juce::File() && (scratchProcessor.currentPresetName() == userPresetShownAs || scratchProcessor.selectedBankPreset() < 0)) {
+        const auto found = std::find(users.begin(), users.end(), userPresetFile);
+        if (found != users.end()) current = factories + int(std::distance(users.begin(), found));
+    }
+    if (current < 0) {
+        current = scratchProcessor.selectedBankPreset();
+        if (current < 0 || current >= factories) current = classicBankIndex(scratchProcessor.selectedFactoryPreset());
+    }
     const int next = current < 0 ? (direction > 0 ? 0 : count - 1) : (current + direction + count) % count;
-    loadBankPreset(next);
-    // Into a slot the name field keeps saying "Slot B", so say what landed
-    // there, as the random key does.
-    if (scratchProcessor.selectedSlot() > 0)
-        showStatus("LOADED: " + juce::String(presets[static_cast<std::size_t>(next)].name));
+    if (next >= factories) loadUserPreset(users[size_t(next - factories)]);
+    else {
+        loadBankPreset(next);
+        if (scratchProcessor.selectedSlot() > 0) showStatus("LOADED: " + juce::String(presets[size_t(next)].name));
+    }
 }
 
 void BackScratchEditor::stepPresetFromKeys(int direction)
@@ -1639,7 +1759,8 @@ void BackScratchEditor::showEditMenu(juce::PopupMenu& menu, Control control, std
         return;
     menu.setLookAndFeel(knobLookAndFeel.get());
     const auto safe = juce::Component::SafePointer<BackScratchEditor>(this);
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withParentComponent(this)
+    auto* previousModal = juce::Component::getCurrentlyModalComponent();
+    menu.showMenuAsync(vfd::ui::menuOptions(*this)
         .withTargetScreenArea(target).withMaximumNumColumns(1),
         [safe, generation, chosen = std::move(chosen)](int result) {
             if (safe == nullptr || generation != safe->menuGeneration) return;
@@ -1647,7 +1768,7 @@ void BackScratchEditor::showEditMenu(juce::PopupMenu& menu, Control control, std
             if (result > 0) chosen(result);
         });
     auto* popup = juce::Component::getCurrentlyModalComponent();
-    editMenu = popup != nullptr && isParentOf(popup) ? popup : nullptr;
+    editMenu = popup != previousModal ? popup : nullptr;
     if (editMenu != nullptr)
         editMenu->setName(control == Control::drawOptions ? "Scratch drawing tools"
                           : control == Control::shapes ? "Scratch starting shapes"
@@ -1733,16 +1854,32 @@ void BackScratchEditor::chooseScratchShape()
 
 void BackScratchEditor::addUserPresets(juce::PopupMenu& menu, std::vector<juce::File>& files)
 {
-    const auto folders = userPresetFolders();
-    for (const auto& [name, presets] : folders) {
-        juce::PopupMenu group;
-        for (const auto& file : presets) {
-            files.push_back(file);
-            group.addItem(10000 + static_cast<int>(files.size()) - 1, file.getFileNameWithoutExtension());
+    struct Folder {
+        juce::String name;
+        std::vector<Folder> children;
+        std::vector<juce::File> files;
+    };
+    Folder tree;
+    for (const auto& [path, presets] : userPresetFolders()) {
+        auto* folder = &tree;
+        for (const auto& part : juce::StringArray::fromTokens(path, "/", "")) {
+            auto child = std::find_if(folder->children.begin(), folder->children.end(), [&](const auto& f) { return f.name == part; });
+            if (child == folder->children.end()) { folder->children.push_back({part, {}, {}}); child = std::prev(folder->children.end()); }
+            folder = &*child;
         }
-        menu.addSubMenu(name, std::move(group));
+        folder->files.insert(folder->files.end(), presets.begin(), presets.end());
     }
-    if (folders.empty()) menu.addItem(-1, "No saved presets yet", false);
+    std::function<juce::PopupMenu(const Folder&)> build = [&](const Folder& folder) {
+        juce::PopupMenu group;
+        for (const auto& child : folder.children) group.addSubMenu(child.name, build(child));
+        for (const auto& file : folder.files) {
+            files.push_back(file);
+            group.addItem(10000 + int(files.size()) - 1, file.getFileNameWithoutExtension(), true, file == userPresetFile);
+        }
+        return group;
+    };
+    menu = build(tree);
+    if (tree.children.empty()) menu.addItem(-1, "No saved presets yet", false);
 }
 
 void BackScratchEditor::chooseFactoryPreset()
@@ -1779,54 +1916,61 @@ void BackScratchEditor::chooseFactoryPreset()
     menuFiles.clear();
     juce::PopupMenu user;
     addUserPresets(user, menuFiles);
-    menu.addSubMenu("User Presets", std::move(user));
+    menu.addSubMenu("USER", std::move(user));
+    menu.addSeparator();
+    menu.addItem(9001, "Save preset...");
+    menu.addItem(9002, "Show presets folder");
     auto safe = juce::Component::SafePointer<BackScratchEditor>(this);
-    auto bounds = controlBounds(Control::presets);
-    bounds = bounds.transformedBy(designToEditor());
-    menu.setLookAndFeel(knobLookAndFeel.get());
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withParentComponent(this)
-                       .withTargetScreenArea(localAreaToGlobal(bounds.toNearestInt())).withMaximumNumColumns(1),
-        [safe](int result) {
-            if (safe == nullptr || result <= 0) return;
-            if (result >= 10000) {
-                const auto index = static_cast<std::size_t>(result - 10000);
-                if (index < safe->menuFiles.size()) safe->loadUserPreset(safe->menuFiles[index]);
-            } else {
-                safe->loadBankPreset(result - 1);
-            }
-            safe->repaint();
-        });
-    if (auto* popup = juce::Component::getCurrentlyModalComponent(); popup != nullptr && isParentOf(popup)) {
-        editMenu = popup;
-        popup->setName("Preset browser");
-    }
+    showEditMenu(menu, Control::presets, [safe](int result) {
+        if (!safe) return;
+        if (result == 9001) safe->choosePresetFile(true);
+        else if (result == 9002) vfd::ui::revealPresetFolder(BackScratchProcessor::userPresetRoot());
+        else if (result >= 10000) {
+            const auto index = static_cast<std::size_t>(result - 10000);
+            if (index < safe->menuFiles.size()) safe->loadUserPreset(safe->menuFiles[index]);
+        } else if (result > 0) safe->loadBankPreset(result - 1);
+        safe->repaint();
+    });
+    if (editMenu) editMenu->setName("Preset browser");
 }
 
 void BackScratchEditor::saveToFolder(const juce::File& folder)
 {
-    if (fileChooser != nullptr) return;
-    // The native dialog starts in the chosen folder; it can also make a new one.
-    const auto suggested = folder.getChildFile(juce::File::createLegalFileName(scratchProcessor.currentPresetName()) + ".backscratch");
-    fileChooser = std::make_unique<juce::FileChooser>("Save BACK-SCRATCH preset", suggested, "*.backscratch", true);
-    auto safe = juce::Component::SafePointer<BackScratchEditor>(this);
-    const int flags = juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::saveMode
-        | juce::FileBrowserComponent::warnAboutOverwriting;
-    fileChooser->launchAsync(flags, [safe](const juce::FileChooser& chooser) {
-        if (safe == nullptr) return;
-        auto file = chooser.getResult();
-        if (file != juce::File()) {
-            file = file.withFileExtension("backscratch");
-            const auto result = safe->scratchProcessor.savePreset(file);
-            safe->showStatus(result.failed() ? result.getErrorMessage() : "SAVED: " + file.getFileNameWithoutExtension(), result.failed());
-        }
-        // Do not destroy the chooser from inside its own callback.
-        juce::MessageManager::callAsync([safe] { if (safe != nullptr) safe->fileChooser.reset(); });
-    });
+    if (saveWindow) { saveWindow->toFront(true); return; }
+    if (fileChooser) return;
+    const auto safe = juce::Component::SafePointer<BackScratchEditor>(this);
+    const auto root = BackScratchProcessor::userPresetRoot();
+    const auto makeBackend = [safe, root](const juce::String& relative) -> vfd::ui::SaveBackend {
+        return auditUi::presetBackend(root, relative, [safe](const juce::String& candidate) {
+            if (!safe) return juce::MemoryBlock();
+            const auto xml = safe->scratchProcessor.presetXml(juce::File::createLegalFileName(candidate));
+            return auditUi::presetBytes(xml.get());
+        });
+    };
+    const auto relative = folder == root ? juce::String() : folder.getRelativePathFrom(root);
+    saveWindow = typeRestore::showPresetSave(makeBackend(relative), scratchProcessor.currentPresetName(),
+        [safe](const juce::String& actualName) {
+            if (!safe) return;
+            auto* panel = safe->saveWindow ? dynamic_cast<typeRestore::PresetSavePanel*>(safe->saveWindow->getContentComponent()) : nullptr;
+            const auto relativeFolder = panel ? panel->folderEditor().getText().trim() : juce::String();
+            const auto root = BackScratchProcessor::userPresetRoot();
+            const auto folder = relativeFolder.isEmpty() ? root : root.getChildFile(relativeFolder);
+            safe->scratchProcessor.presetSaved(juce::File::createLegalFileName(actualName));
+            safe->userPresetFile = folder.getChildFile(juce::File::createLegalFileName(actualName) + ".backscratch");
+            safe->userPresetShownAs = safe->scratchProcessor.currentPresetName();
+            safe->showStatus("SAVED: " + actualName);
+        }, regularTypeface, static_cast<float>(getWidth()) / editorWidth);
+    if (saveWindow) if (auto* panel = dynamic_cast<typeRestore::PresetSavePanel*>(saveWindow->getContentComponent())) {
+        panel->setFolderField(relative, makeBackend);
+        panel->folderEditor().setTextToShowWhenEmpty("Folder inside USER (optional)", vfd::ui::screenText(cream, deep));
+        panel->folderEditor().setTooltip("Choose a folder inside USER. Leave blank to save in USER itself.");
+        panel->nameEditor().setTextToShowWhenEmpty("Preset name", vfd::ui::screenText(cream, deep));
+    }
 }
 
 void BackScratchEditor::choosePresetFile(bool save)
 {
-    if (fileChooser != nullptr) return;
+    if (fileChooser != nullptr || saveWindow != nullptr) return;
     const auto root = BackScratchProcessor::userPresetRoot();
     juce::PopupMenu menu;
     menuFiles.clear();
@@ -1845,7 +1989,7 @@ void BackScratchEditor::choosePresetFile(bool save)
             menu.addItem(1, "My Presets");
         }
         menu.addSeparator();
-        menu.addItem(900, "New folder or another place...");
+        menu.addItem(900, "New folder...");
     } else {
         menu.addSectionHeader("USER PRESETS");
         addUserPresets(menu, menuFiles);
@@ -1861,9 +2005,6 @@ void BackScratchEditor::choosePresetFile(bool save)
             safe->loadUserPreset(safe->menuFiles[index]);
         } else if (result == 900 || (result >= 1 && result <= static_cast<int>(folders.size()))) {
             const auto folder = result == 900 ? root : folders[static_cast<std::size_t>(result - 1)];
-            // Creating the folder is the first write to the preset root, and
-            // only happens because the user asked to save there.
-            folder.createDirectory();
             safe->saveToFolder(folder);
         } else if (result == 901) {
             safe->fileChooser = std::make_unique<juce::FileChooser>("Load BACK-SCRATCH preset",
@@ -1933,7 +2074,7 @@ juce::String BackScratchEditor::getTooltip()
         case Control::slotE: case Control::slotF: case Control::slotG: case Control::slotH:
             return "Pattern slots. Click to select and edit a slot; presets and Randomize load into it. Right-click to copy or clear.";
         case Control::chain: return "Step through slots A-B, A-D or A-H, one slot per phrase.";
-        case Control::split: return "Where Keep Sub divides the sound: 120, 160, 200 (classic) or 300 Hz. The latency stays the same.";
+        case Control::split: return "Where SUB SAFE divides the sound: 120, 160, 200 (classic) or 300 Hz. The latency stays the same.";
         case Control::history: return "How much past audio is kept. Automatic grows with your pattern; fixed lengths use a set amount of memory.";
         case Control::eraser: return "Erase: drag over cells to restore the original audio. Click again to stop editing.";
         case Control::undo: return scratchProcessor.canUndoPatternEdit() ? "Undo the last drawing or erasing gesture." : "Nothing to undo yet.";
@@ -1951,10 +2092,16 @@ juce::String BackScratchEditor::getTooltip()
             return scratchProcessor.selectedSlot() > 0
                 ? "Load a random preset into slot " + juce::String::charToString(static_cast<juce::juce_wchar>('A' + scratchProcessor.selectedSlot())) + "."
                 : juce::String("Jump to a random preset in the browser, factory or your own. Randomize makes a new pattern instead.");
-        case Control::presets: return "Browse factory folders, the Classic originals and your own presets.";
+        case Control::presets: {
+            const auto index = scratchProcessor.selectedBankPreset();
+            const auto folder = scratchProcessor.isGenerated() ? juce::String("Generated patterns") : index >= 0 && index < int(bankPresets().size()) ? juce::String(bankPresets()[size_t(index)].folder)
+                : userPresetFile != juce::File() ? "USER / " + userPresetFile.getParentDirectory().getFileName() : "Patterns";
+            return vfd::ui::presetTooltip(scratchProcessor.currentPresetName(), folder);
+        }
         case Control::save: return "Save this pattern and its settings into a preset folder.";
         case Control::load: return "Load one of your presets, or browse for a file.";
         case Control::none: {
+            if (statusLine.isNotEmpty() && statusBounds(performPage, true).contains(graphHover)) return statusLine;
             if (graphHovered && editTool == Control::pencil)
                 return drawMode == DrawMode::free ? "Draw freely along the timeline. Small hand wobbles are smoothed. Escape cancels."
                     : drawMode == DrawMode::line ? "Drag between two points to draw a straight ramp. Escape cancels."

@@ -343,7 +343,8 @@ public:
             expect (found != items.end());
             if (found != items.end()) loadedCallbacks.loadPreset (found->id);
             expect (stateOf (reloaded).getChildWithName ("PARAMETERS").isEquivalentTo (saved));
-            expect (loadedCallbacks.savePreset ("A/Yoi"));
+            expect (!loadedCallbacks.savePreset ("A/Yoi"), "Duplicate saves require an explicit choice");
+            expect (loadedCallbacks.presetSaveBackend({}).writeAndVerify("A/Yoi", true).ok);
             expectEquals (directory.path.findChildFiles (juce::File::findFiles, false, "*.xml").size(), 2);
             const auto beforeInvalidId = loadedCallbacks.currentPatchName();
             loadedCallbacks.loadPreset ("factory:not-an-index");
@@ -408,7 +409,7 @@ public:
             const auto before = callbacks.currentPatchName();
             expect (! callbacks.savePreset ("Cannot save"));
             expectEquals (callbacks.currentPatchName(), before);
-            expect (callbacks.statusText().contains ("Could not"));
+            expect (callbacks.statusText().contains ("Couldn't"));
             expect (! callbacks.savePreset ("   "));
         }
 

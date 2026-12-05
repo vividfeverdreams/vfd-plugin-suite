@@ -1,4 +1,5 @@
 #include "YoiBoiProcessor.h"
+#include "VfdPresetFiles.h"
 #include "LoudnessVoicing.h"
 
 #include <algorithm>
@@ -337,6 +338,9 @@ void YoiBoiProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
                 if (pressed[static_cast<std::size_t> (note)] || sustained[static_cast<std::size_t> (note)])
                 { voice.setLowestHeldNote (note); break; }
         midi.clear();
+        bool hostPlaying = false;
+        if (auto* head = getPlayHead()) if (auto position = head->getPosition()) hostPlaying = position->getIsPlaying();
+        audioActivity.observe(0.0f, hostPlaying, vfd::ui::monotonicMs());
         return;
     }
 
@@ -430,6 +434,7 @@ void YoiBoiProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
     midi.clear();
     holdPeak (meterLeft, peakLeft);
     holdPeak (meterRight, peakRight);
+    audioActivity.observe (std::max (peakLeft, peakRight), timing.playing, vfd::ui::monotonicMs());
     displayedGesturePhase.store (voice.gesturePhase(), std::memory_order_release);
     midiActivityFramesLeft = std::max (0, midiActivityFramesLeft - numSamples);
     midiIndicator.store (midiActivityFramesLeft > 0, std::memory_order_release);
@@ -494,6 +499,9 @@ void YoiBoiProcessor::processBlockBypassed (juce::AudioBuffer<float>& buffer, ju
             if (! message.isNoteOn()) handleMidi (message);
         }
     midi.clear();
+    bool hostPlaying = false;
+    if (auto* head = getPlayHead()) if (auto position = head->getPosition()) hostPlaying = position->getIsPlaying();
+    audioActivity.observe(0.0f, hostPlaying, vfd::ui::monotonicMs());
 }
 
 void YoiBoiProcessor::handleMidi (const juce::MidiMessage& message)
@@ -798,7 +806,7 @@ void YoiBoiProcessor::newYoi()
         currentLocks = locks; selectedFamily = generationFamily; seed = ++seedCounter;
     }
     if (std::all_of (currentLocks.begin(), currentLocks.end(), [] (bool value) { return value; }))
-    { const juce::ScopedLock lock (stateMutex); status = "Unlock a control to generate"; return; }
+    { const juce::ScopedLock lock (stateMutex); status = vfd::ui::allLockedMessage; return; }
     std::optional<Family> family;
     for (int i = 0; i < 4; ++i)
         if (selectedFamily.equalsIgnoreCase (familyName (static_cast<Family> (i))))
@@ -809,7 +817,7 @@ void YoiBoiProcessor::newYoi()
     comparison.subBalance = old.subBalance; comparison.finish = old.finish; comparison.loudnessTrim = old.loudnessTrim;
     comparison.subOnNote = old.subOnNote; comparison.lowCutTrack = old.lowCutTrack;
     if (sameSound (comparison, old))
-    { const juce::ScopedLock lock (stateMutex); status = "Unlock a control to generate"; return; }
+    { const juce::ScopedLock lock (stateMutex); status = vfd::ui::allLockedMessage; return; }
     voiceGeneratedPatch (next);
     applyPatch (next, true, currentLocks[4]);
     const juce::ScopedLock lock (stateMutex); status = "New sound ready";
@@ -821,14 +829,14 @@ void YoiBoiProcessor::mutate()
     PatchLocks currentLocks; std::uint64_t seed;
     { const juce::ScopedLock lock (stateMutex); currentLocks = locks; seed = ++seedCounter; }
     if (std::all_of (currentLocks.begin(), currentLocks.end(), [] (bool value) { return value; }))
-    { const juce::ScopedLock lock (stateMutex); status = "Unlock a control to mutate"; return; }
+    { const juce::ScopedLock lock (stateMutex); status = vfd::ui::allLockedMessage; return; }
     auto next = mutatePatch (old, currentLocks, seed);
     preserveExcludedParameters (next, old);
     auto comparison = next;
     comparison.subBalance = old.subBalance; comparison.finish = old.finish; comparison.loudnessTrim = old.loudnessTrim;
     comparison.subOnNote = old.subOnNote; comparison.lowCutTrack = old.lowCutTrack;
     if (sameSound (comparison, old))
-    { const juce::ScopedLock lock (stateMutex); status = "Unlock a control to mutate"; return; }
+    { const juce::ScopedLock lock (stateMutex); status = vfd::ui::allLockedMessage; return; }
     voiceGeneratedPatch (next);
     applyPatch (next, true, currentLocks[4]);
     const juce::ScopedLock lock (stateMutex); status = "Variation applied";
@@ -986,65 +994,110 @@ juce::StringArray YoiBoiProcessor::userPresetFolders() const
     return folders;
 }
 
-bool YoiBoiProcessor::savePreset (const juce::String& name, const juce::String& folder)
+namespace
 {
-    auto patch = livePatch();
-    const auto previousFavoriteKey = favoriteKey (patch);
-    patch.name = name.trim().substring (0, 64);
-    if (patch.name.isEmpty())
-    { const juce::ScopedLock lock (stateMutex); status = "Enter a preset name"; return false; }
-    // One folder level below the preset folder; the name is made filename-safe.
-    const auto folderName = juce::File::createLegalFileName (folder.trim().substring (0, 48)).trim();
+juce::String savedName(const juce::String& input)
+{
+    const auto name = input.trim();
+    // Preserve the old 64-character limit, including a numbered copy's suffix.
+    const auto suffix = name.fromLastOccurrenceOf(" ", false, false);
+    if (name.length() > 64 && suffix.isNotEmpty() && suffix.containsOnly("0123456789"))
+        return name.substring(0, juce::jmax(1, 63 - suffix.length())) + " " + suffix;
+    return name.substring(0, 64);
+}
+bool validPresetFolder(const juce::String& folder)
+{
+    return !juce::File::isAbsolutePath(folder) && !folder.contains("..")
+        && !folder.containsAnyOf("/\\") && folder.length() <= 48;
+}
+}
+
+juce::File YoiBoiProcessor::presetFileFor(const juce::String& name, const juce::String& folder) const
+{
+    const auto title = savedName(name);
+    const auto folderName = juce::File::createLegalFileName(folder.trim().substring(0, 48)).trim();
     const auto root = userPresetDirectory();
-    if (folderName.isNotEmpty() && ! root.createDirectory())
-    { const juce::ScopedLock lock (stateMutex); status = "Could not create preset folder"; return false; }
-    auto directory = folderName.isEmpty() ? root : root.getChildFile (folderName);
-    if (! directory.createDirectory())
-    { const juce::ScopedLock lock (stateMutex); status = "Could not create preset folder"; return false; }
-    // Include presets saved by other instances, so saving a name that already
-    // exists on disk replaces that file instead of adding a "(2)" copy.
-    rescanUserPresets();
-    // A suffix distinguishes names such as "My/Yoi" and "My:Yoi", which
-    // otherwise collapse to the same legal filename on macOS.
-    auto file = directory.getChildFile (juce::File::createLegalFileName (patch.name)
-        + "-" + juce::String::toHexString (patch.name.hashCode64()) + ".xml");
-    patch.presetId = "user:" + juce::Uuid().toString();
-    bool replacingKnownPreset = false;
-    {
-        const juce::ScopedLock lock (stateMutex);
-        for (const auto& entry : userPresets)
-            if (entry.available && entry.patch.name == patch.name && entry.folder == (folderName.isEmpty() ? juce::String() : folderName))
-            { file = entry.file; patch.presetId = entry.patch.presetId; replacingKnownPreset = true; break; }
-    }
-    if (! replacingKnownPreset && file.exists())
-        file = directory.getNonexistentChildFile (file.getFileNameWithoutExtension(), ".xml");
-    if (auto xml = toValueTree (patch).createXml())
-    {
-        juce::TemporaryFile replacement (file);
-        if (xml->writeTo (replacement.getFile()) && replacement.overwriteTargetFileWithTemporary())
-        {
-            UserPreset saved { patch, file, file.getLastModificationTime(), file.getSize(), true, folderName };
-            const juce::ScopedLock lock (stateMutex);
-            auto existing = std::find_if (userPresets.begin(), userPresets.end(),
-                                          [&] (const UserPreset& entry) { return entry.file == file; });
-            if (existing != userPresets.end()) *existing = std::move (saved);
-            else userPresets.push_back (std::move (saved));
-            currentPatch.name = patch.name;
-            currentPatch.presetId = patch.presetId;
-            if (std::find (favorites.begin(), favorites.end(), previousFavoriteKey) != favorites.end()
-                && std::find (favorites.begin(), favorites.end(), favoriteKey (patch)) == favorites.end())
-                favorites.push_back (favoriteKey (patch));
-            if (historyIndex >= 0 && sameSound (history[static_cast<std::size_t> (historyIndex)], patch))
-            {
-                history[static_cast<std::size_t> (historyIndex)].name = patch.name;
-                history[static_cast<std::size_t> (historyIndex)].presetId = patch.presetId;
-            }
-            status = "Preset saved";
-            return true;
+    const auto directory = folderName.isEmpty() ? root : root.getChildFile(folderName);
+    const juce::ScopedLock lock(stateMutex);
+    for (const auto& entry : userPresets)
+        if (entry.available && entry.patch.name == title && entry.folder == folderName) return entry.file;
+    return directory.getChildFile(juce::File::createLegalFileName(title)
+                                 + "-" + juce::String::toHexString(title.hashCode64()) + ".xml");
+}
+
+vfd::ui::SaveBackend YoiBoiProcessor::presetSaveBackend(const juce::String& folder)
+{
+    // Resolve at submit/choice time: another instance may have saved since naming began.
+    return {
+        [this, folder](const std::string& name) {
+            if (!validPresetFolder(folder)) return false;
+            rescanUserPresets();
+            return presetFileFor(juce::String::fromUTF8(name.c_str()), folder).exists();
+        },
+        [this, folder](const std::string& name, bool replace) {
+            return writePreset(juce::String::fromUTF8(name.c_str()), folder, replace);
         }
+    };
+}
+
+bool YoiBoiProcessor::savePreset(const juce::String& name, const juce::String& folder)
+{
+    return writePreset(name, folder, false).ok;
+}
+
+vfd::ui::WriteResult YoiBoiProcessor::writePreset(const juce::String& name, const juce::String& folder, bool replace)
+{
+    const auto fail = [this](const juce::String& reason) -> vfd::ui::WriteResult {
+        const juce::ScopedLock lock(stateMutex); status = reason; return {false, reason.toStdString()};
+    };
+    auto patch = livePatch();
+    const auto previousFavoriteKey = favoriteKey(patch);
+    patch.name = savedName(name);
+    if (patch.name.isEmpty()) return fail("Enter a preset name");
+    if (juce::File::createLegalFileName(patch.name).trim().isEmpty()) return fail("Enter a name with a letter or number.");
+    if (!validPresetFolder(folder)) return fail("Use one folder name, without slashes or '..'.");
+    const auto folderName = juce::File::createLegalFileName(folder.trim().substring(0, 48)).trim();
+    if (folder.isNotEmpty() && folderName.isEmpty()) return fail("Enter a valid folder name");
+    const auto root = userPresetDirectory();
+    const auto directory = folderName.isEmpty() ? root : root.getChildFile(folderName);
+    std::error_code error;
+    const auto canonicalRoot = std::filesystem::weakly_canonical(root.getFullPathName().toStdString(), error);
+    if (error) return fail("Couldn't resolve the presets folder. Check its permissions.");
+    const auto canonicalDirectory = std::filesystem::weakly_canonical(directory.getFullPathName().toStdString(), error);
+    if (error) return fail("Couldn't resolve this folder. Check its permissions.");
+    if (canonicalDirectory != canonicalRoot && canonicalDirectory.parent_path() != canonicalRoot)
+        return fail("Choose a folder inside the presets folder.");
+    rescanUserPresets();
+    const auto file = presetFileFor(patch.name, folderName);
+    patch.presetId = "user:" + juce::Uuid().toString();
+    {
+        const juce::ScopedLock lock(stateMutex);
+        for (const auto& entry : userPresets)
+            if (entry.available && entry.file == file) { patch.presetId = entry.patch.presetId; break; }
     }
-    const juce::ScopedLock lock (stateMutex); status = "Could not save preset";
-    return false;
+    juce::MemoryOutputStream bytes;
+    if (auto xml = toValueTree(patch).createXml()) xml->writeTo(bytes);
+    const auto result = vfd::ui::writePresetVerified(file, bytes.getMemoryBlock(), replace);
+    if (!result.ok) return fail(juce::String::fromUTF8(result.reason.c_str()));
+    // Identity/history/favorites change only after atomic publication AND final readback.
+    UserPreset saved { patch, file, file.getLastModificationTime(), file.getSize(), true, folderName };
+    const juce::ScopedLock lock(stateMutex);
+    auto existing = std::find_if(userPresets.begin(), userPresets.end(),
+                                [&file](const UserPreset& entry) { return entry.file == file; });
+    if (existing != userPresets.end()) *existing = std::move(saved);
+    else userPresets.push_back(std::move(saved));
+    currentPatch.name = patch.name;
+    currentPatch.presetId = patch.presetId;
+    if (std::find(favorites.begin(), favorites.end(), previousFavoriteKey) != favorites.end()
+        && std::find(favorites.begin(), favorites.end(), favoriteKey(patch)) == favorites.end())
+        favorites.push_back(favoriteKey(patch));
+    if (historyIndex >= 0 && sameSound(history[static_cast<size_t>(historyIndex)], patch))
+    {
+        history[static_cast<size_t>(historyIndex)].name = patch.name;
+        history[static_cast<size_t>(historyIndex)].presetId = patch.presetId;
+    }
+    status = "Preset saved";
+    return {true, {}};
 }
 
 void YoiBoiProcessor::loadPreset (const juce::String& id)
@@ -1241,6 +1294,19 @@ EditorCallbacks YoiBoiProcessor::makeEditorCallbacks()
     c.loadPreset = [this] (const juce::String& id) { loadPreset (id); };
     c.savePreset = [this] (const juce::String& name) { return savePreset (name); };
     c.savePresetInFolder = [this] (const juce::String& name, const juce::String& folder) { return savePreset (name, folder); };
+    c.presetSaveBackend = [this](const juce::String& folder) { return presetSaveBackend(folder); };
+    c.presetDirectory = [this] { return userPresetDirectory(); };
+    c.audioActivity = &audioActivity;
+    c.isEdited = [this] {
+        const auto patch = livePatch();
+        const juce::ScopedLock lock(stateMutex);
+        if (patch.presetId.isEmpty()) return false;
+        for (const auto& preset : allFactoryPresets())
+            if (preset.presetId == patch.presetId) return !sameSound(patch, preset);
+        for (const auto& preset : userPresets)
+            if (preset.available && preset.patch.presetId == patch.presetId) return !sameSound(patch, preset.patch);
+        return false;
+    };
     c.userPresetFolders = [this] { return userPresetFolders(); };
     c.abSlot = [this] { const juce::ScopedLock lock (stateMutex); return abActive; };
     c.selectAbSlot = [this] (int slot) { selectAbSlot (slot); };

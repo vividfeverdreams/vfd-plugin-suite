@@ -7,6 +7,8 @@
 #include <juce_events/juce_events.h>
 
 int runStutterHostKeys();
+int runStutterAudit (const juce::File&);
+void refreshStutterForShot (StutterEditor& editor) { editor.timerCallback(); }
 int runStutterWindowEdges (const juce::File& cropsFolder);
 
 namespace {
@@ -39,6 +41,7 @@ void run (StutterProcessor& proc, Head& head, int samples)
 
 void shot (juce::AudioProcessorEditor& editor, const juce::File& file, float scale = 2.0f)
 {
+    if (auto* stutter = dynamic_cast<StutterEditor*> (&editor)) refreshStutterForShot (*stutter);
     const auto image = editor.createComponentSnapshot (editor.getLocalBounds(), true, scale);
     file.deleteFile();
     juce::FileOutputStream out (file);
@@ -73,6 +76,8 @@ void hoverStep (juce::AudioProcessorEditor& editor, int step)
 // Both sizes the review asks for: 100% (rendered at 2x, as a Retina screen shows it) and 150%.
 void pair (juce::AudioProcessorEditor& editor, const juce::File& folder, const juce::String& name)
 {
+    setScale (editor, 0.9f);
+    shot (editor, folder.getChildFile (name + "-90.png"), 1.0f);
     setScale (editor, 1.0f);
     shot (editor, folder.getChildFile (name + "-100.png"));
     setScale (editor, 1.5f);
@@ -84,6 +89,8 @@ void pair (juce::AudioProcessorEditor& editor, const juce::File& folder, const j
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
+    if (argc > 1 && juce::String (argv[1]) == "--audit-2026-11-17")
+        return runStutterAudit (argc > 2 ? juce::File (juce::String (argv[2])) : juce::File());
     if (argc > 1 && juce::String (argv[1]) == "--host-keys") return runStutterHostKeys();
     if (argc > 1 && juce::String (argv[1]) == "--window-edges")
         return runStutterWindowEdges (argc > 2 ? juce::File (juce::String (argv[2])) : juce::File());

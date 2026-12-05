@@ -3,6 +3,8 @@
 #include "BinaryData.h"
 #include "VfdInfo.h"
 #include "VfdHostKeys.h"
+#include "VfdUiKit.h"
+#include "SuiteUiPolicy.h"
 #include <array>
 #include <cmath>
 
@@ -36,45 +38,38 @@ void leaveKeysToHost (juce::Component& component)
     component.setMouseClickGrabsKeyboardFocus (false);
 }
 
-void drawDice(juce::Graphics& g, juce::Point<float> centre, float size, juce::Colour colour)
+juce::Typeface::Ptr chakraFace()
 {
-    const juce::Rectangle<float> face(centre.x - size * 0.5f, centre.y - size * 0.5f, size, size);
-    g.setColour(midnight.withAlpha(0.16f));
-    g.fillRoundedRectangle(face.translated(1.0f, 3.0f), size * 0.16f);
-    g.setGradientFill(juce::ColourGradient(lime.brighter(0.5f), face.getTopLeft(),
-                                          lime, face.getBottomRight(), false));
-    g.fillRoundedRectangle(face, size * 0.16f);
-    g.setColour(colour);
-    g.drawRoundedRectangle(face.reduced(0.8f), size * 0.16f, 1.8f);
-    g.setColour(midnight);
-    const float offset = size * 0.235f, radius = size * 0.065f;
-    for (const auto dot : std::array<juce::Point<float>, 5> {{{-offset, -offset}, {offset, -offset},
-                                                            {0, 0}, {-offset, offset}, {offset, offset}}})
-        g.fillEllipse(centre.x + dot.x - radius, centre.y + dot.y - radius, radius * 2.0f, radius * 2.0f);
+    static auto face = juce::Typeface::createSystemTypefaceFor(BinaryData::ChakraPetchSemiBold_ttf,
+                                                               BinaryData::ChakraPetchSemiBold_ttfSize);
+    return face;
 }
-
-// Random preset: a die in the screen's line style (the Favorite star's cyan stroke) so it reads as
-// a Library action, not as the NEW YOI cap's solid lime die that makes a brand-new sound.
-void drawPresetDie(juce::Graphics& g, juce::Point<float> centre, float size, juce::Colour colour)
+// Small-key hit geometry is separate from the painted cap. Cells are explicitly disjoint below.
+juce::Rectangle<int> buttonArt(const juce::Button& b)
 {
-    const auto face = juce::Rectangle<float>(size, size).withCentre(centre);
-    const float corner = size * 0.24f;
-    g.setColour(colour.withMultipliedAlpha(0.16f));
-    g.fillRoundedRectangle(face, corner);
-    g.setColour(colour);
-    g.drawRoundedRectangle(face, corner, size >= 18.0f ? 1.6f : 1.4f);
-    const float offset = size * 0.25f, radius = size * 0.09f;
-    for (const auto dot : std::array<juce::Point<float>, 5> {{{-offset, -offset}, {offset, -offset},
-                                                            {0, 0}, {-offset, offset}, {offset, offset}}})
-        g.fillEllipse(centre.x + dot.x - radius, centre.y + dot.y - radius, radius * 2.0f, radius * 2.0f);
+    const auto& props = b.getProperties();
+    return {int(props.getWithDefault("seatX", 0)), int(props.getWithDefault("seatY", 0)),
+            int(props.getWithDefault("seatW", b.getWidth())), int(props.getWithDefault("seatH", b.getHeight()))};
 }
+void seatButton(juce::Button& b, juce::Rectangle<int> art)
+{
+    const auto hit = art.withSizeKeepingCentre(juce::jmax(27, art.getWidth()), juce::jmax(27, art.getHeight()));
+    b.setBounds(hit);
+    b.getProperties().set("seatX", art.getX() - hit.getX()); b.getProperties().set("seatY", art.getY() - hit.getY());
+    b.getProperties().set("seatW", art.getWidth()); b.getProperties().set("seatH", art.getHeight());
+}
+struct HeldCap
+{
+    juce::Graphics& g; juce::Rectangle<float> art; bool down;
+    ~HeldCap() { vfd::ui::paintHeld(g, art, down); }
+};
 
 juce::Font font(float size, bool bold = false, bool italic = false)
 {
     juce::ignoreUnused(bold);
     static auto typeface = juce::Typeface::createSystemTypefaceFor(BinaryData::ChakraPetchSemiBold_ttf,
                                                                     BinaryData::ChakraPetchSemiBold_ttfSize);
-    auto result = juce::Font(juce::FontOptions(typeface).withHeight(size));
+    auto result = vfd::ui::textFont(typeface, size);
     result.setItalic(italic);
     return result;
 }
@@ -83,16 +78,15 @@ juce::Font displayFont(float size)
 {
     static auto typeface = juce::Typeface::createSystemTypefaceFor(BinaryData::ChakraPetchBoldItalic_ttf,
                                                                     BinaryData::ChakraPetchBoldItalic_ttfSize);
-    return juce::Font(juce::FontOptions(typeface).withHeight(size));
+    return vfd::ui::textFont(typeface, size);
 }
 
 void text(juce::Graphics& g, const juce::String& value, juce::Rectangle<int> bounds,
           float size, juce::Colour colour, bool bold = false,
           juce::Justification alignment = juce::Justification::centredLeft)
 {
-    g.setFont(font(size, bold));
     g.setColour(colour);
-    g.drawFittedText(value, bounds, alignment, 1);
+    vfd::ui::drawLabel(g, value, {}, bounds.toFloat(), font(size, bold), alignment);
 }
 
 class ParameterValueLabel final : public juce::Label
@@ -101,13 +95,25 @@ public:
     explicit ParameterValueLabel(juce::Slider& control) : slider(control) {}
     void mouseDown(const juce::MouseEvent& event) override
     {
-        if (event.mods.isPopupMenu() && needsForwarding()) slider.mouseDown(event.getEventRelativeTo(&slider));
+        forwarding = !isBeingEdited() && event.getNumberOfClicks() < 2;
+        if (forwarding) slider.mouseDown(event.getEventRelativeTo(&slider));
         else juce::Label::mouseDown(event);
+    }
+    void mouseDrag(const juce::MouseEvent& event) override
+    {
+        if (forwarding) slider.mouseDrag(event.getEventRelativeTo(&slider));
+        else juce::Label::mouseDrag(event);
     }
     void mouseUp(const juce::MouseEvent& event) override
     {
-        if (event.mods.isPopupMenu() && needsForwarding()) slider.mouseUp(event.getEventRelativeTo(&slider));
+        const bool forward = forwarding;
+        forwarding = false; // Ending LENGTH's drag may rebuild/delete this value label.
+        if (forward) slider.mouseUp(event.getEventRelativeTo(&slider));
         else juce::Label::mouseUp(event);
+    }
+    void mouseDoubleClick(const juce::MouseEvent& event) override
+    {
+        if (!event.mods.isPopupMenu()) showEditor();
     }
     void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override {}
     std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override
@@ -115,17 +121,14 @@ public:
         return createIgnoredAccessibilityHandler(*this);
     }
 private:
-    bool needsForwarding() const
-    {
-        return slider.getSliderStyle() != juce::Slider::LinearBar && slider.getSliderStyle() != juce::Slider::LinearBarVertical;
-    }
+    bool forwarding = false;
     juce::Slider& slider;
 };
 
-class Theme final : public juce::LookAndFeel_V4
+class Theme final : public vfd::ui::MenuLookAndFeel
 {
 public:
-    Theme()
+    Theme() : MenuLookAndFeel(ink, cyan, chakraFace())
     {
         setColour(juce::Slider::textBoxTextColourId, ink);
         setColour(juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
@@ -152,10 +155,14 @@ public:
     void drawButtonBackground(juce::Graphics& g, juce::Button& b, const juce::Colour&,
                               bool highlighted, bool down) override
     {
-        auto r = b.getLocalBounds().toFloat().reduced(2.0f);
+        juce::Graphics::ScopedSaveState scope(g);
+        const auto art = buttonArt(b);
+        const HeldCap held {g, art.toFloat(), down};
+        auto r = art.toFloat().reduced(2.0f);
         const auto dark = static_cast<bool>(b.getProperties().getWithDefault("dark", false));
         const auto role = b.getProperties().getWithDefault("role", juce::String()).toString();
         const auto active = b.getToggleState();
+        if (role == "presetName") return;
         if (role == "favorite" || role == "sync" || role == "randomPreset")
         {
             if (highlighted || b.hasKeyboardFocus(true))
@@ -231,17 +238,37 @@ public:
 
     void drawButtonText(juce::Graphics& g, juce::TextButton& b, bool, bool down) override
     {
+        juce::Graphics::ScopedSaveState scope(g);
+        const auto art = buttonArt(b);
+        g.addTransform(juce::AffineTransform::translation(float(art.getX()), float(art.getY())));
+        const auto area = juce::Rectangle<int>(0, 0, art.getWidth(), art.getHeight());
         const auto dark = static_cast<bool>(b.getProperties().getWithDefault("dark", false));
         const auto size = static_cast<float>(b.getProperties().getWithDefault("fontSize", 18.0f));
         const auto role = b.getProperties().getWithDefault("role", juce::String()).toString();
         g.setFont(static_cast<bool>(b.getProperties().getWithDefault("italic", false))
                       ? displayFont(size) : font(size, true));
         auto colour = dark && ! b.getToggleState() ? cream : midnight;
-        g.setColour(colour.withMultipliedAlpha(b.isEnabled() ? 1.0f : 0.5f));
-        auto label = b.getLocalBounds().reduced(6).translated(0, down ? 1 : 0);
+        g.setColour(colour);
+        auto label = area.reduced(6).translated(0, down ? 1 : 0);
+        if (b.getButtonText().contains(" / ") && b.getTitle() == "Bounce variations") g.setFont(font(11));
+        if (role == "utility" && b.getButtonText().startsWith("SIZE ")) g.setFont(font(size));
+        if (role == "presetName")
+        {
+            const bool hero = bool(b.getProperties().getWithDefault("hero", false));
+            const bool libraryHeading = bool(b.getProperties().getWithDefault("libraryHeading", false));
+            g.setFont(hero ? displayFont(ui::heroNamePx) : font(libraryHeading ? ui::libraryTitlePx : ui::compactNamePx, true));
+            g.setColour(hero ? cyan.brighter(0.15f) : cyan);
+            const bool modHeading = bool(b.getProperties().getWithDefault("modHeading", false));
+            const auto title = libraryHeading ? juce::String("YOUR SOUNDS") : modHeading
+                ? ui::modPresetHeading(b.getProperties()["patchName"].toString(), bool(b.getProperties()["dirty"]),
+                                       g.getCurrentFont(), float(area.getWidth())) : b.getButtonText();
+            if (hero) g.drawFittedText(title, area, juce::Justification::centredLeft, 1, 1.0f);
+            else g.drawText(title, area, juce::Justification::centredLeft, false);
+            return;
+        }
         if (role == "utility" && b.getButtonText() == "CLOSE")
         {
-            const auto c = b.getLocalBounds().toFloat().getCentre();
+            const auto c = area.toFloat().getCentre();
             g.setColour(cream.withAlpha(b.isEnabled() ? 1.0f : 0.4f));
             g.drawLine(c.x - 3.5f, c.y - 3.5f, c.x + 3.5f, c.y + 3.5f, 1.6f);
             g.drawLine(c.x + 3.5f, c.y - 3.5f, c.x - 3.5f, c.y + 3.5f, 1.6f);
@@ -250,7 +277,7 @@ public:
         if (role == "favorite")
         {
             juce::Path star;
-            star.addStar(b.getLocalBounds().toFloat().getCentre(), 5, 6.0f, 13.0f, 0.0f);
+            star.addStar(area.toFloat().getCentre(), 5, 6.0f, 13.0f, 0.0f);
             g.setColour(b.getToggleState() ? lime : cyan);
             if (b.getToggleState()) g.fillPath(star);
             g.strokePath(star, juce::PathStrokeType(1.6f));
@@ -258,16 +285,13 @@ public:
         }
         if (role == "randomPreset")
         {
-            // Sized to the button: beside the sound's name its foot lines up with the star's lower points;
-            // in the Library it matches the heading.
-            const auto area = b.getLocalBounds().toFloat();
-            drawPresetDie(g, area.getCentre().translated(0, down ? 1.0f : 0.0f), area.getHeight() * 0.62f,
-                          (down ? lime : cyan).withMultipliedAlpha(b.isEnabled() ? 1.0f : 0.4f));
+            // Saved content always uses shuffle; only NEW has a die.
+            vfd::ui::drawShuffle(g, area.toFloat().reduced(5), down ? lime : cyan);
             return;
         }
         if (role == "sync")
         {
-            const juce::Point<float> c { 12.0f, b.getHeight() * 0.5f };
+            const juce::Point<float> c { 12.0f, area.getHeight() * 0.5f };
             if (b.getToggleState())
             {
                 for (int radius = 16; radius >= 7; --radius)
@@ -281,30 +305,23 @@ public:
             }
             label.removeFromLeft(25);
             g.setColour(midnight);
-            g.drawFittedText("SYNC", label, juce::Justification::centred, 1);
+            g.drawText("SYNC", label, juce::Justification::centred, false);
             return;
         }
         if (role == "primary")
         {
-            drawDice(g, { b.getWidth() * 0.5f, 48.0f }, 43.0f, juce::Colour(0xff70bd13));
-            label = { 8, b.getHeight() - 55, b.getWidth() - 16, 39 };
+            vfd::ui::drawDie(g, juce::Rectangle<float>(43, 43).withCentre({area.getWidth() * .5f, 48.0f}), lime, midnight);
+            label = { 8, area.getHeight() - 55, area.getWidth() - 16, 39 };
         }
         else if (role == "mutate")
         {
-            juce::Path arrows;
-            arrows.startNewSubPath(25, 22); arrows.lineTo(32, 22);
-            arrows.cubicTo(41, 22, 41, 40, 50, 40); arrows.lineTo(57, 40);
-            arrows.startNewSubPath(25, 40); arrows.lineTo(32, 40);
-            arrows.cubicTo(41, 40, 41, 22, 50, 22); arrows.lineTo(57, 22);
-            arrows.startNewSubPath(51, 16); arrows.lineTo(57, 22); arrows.lineTo(51, 28);
-            arrows.startNewSubPath(51, 34); arrows.lineTo(57, 40); arrows.lineTo(51, 46);
-            g.strokePath(arrows, juce::PathStrokeType(3.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            vfd::ui::drawMutate(g, {25, 17, 28, 28}, colour);
             label.removeFromLeft(47);
         }
         else if (role == "history")
         {
             const bool reverse = b.getButtonText() == "REDO";
-            const float cx = b.getWidth() * 0.5f, cy = 18.0f;
+            const float cx = area.getWidth() * 0.5f, cy = 18.0f;
             juce::Path arrow;
             arrow.startNewSubPath(cx + 12, cy + 12); arrow.lineTo(cx + 12, cy + 7);
             arrow.quadraticTo(cx + 12, cy, cx + 3, cy); arrow.lineTo(cx - 12, cy);
@@ -312,11 +329,11 @@ public:
             arrow.startNewSubPath(cx - 12, cy); arrow.lineTo(cx - 5, cy + 7);
             if (reverse) arrow.applyTransform(juce::AffineTransform(-1, 0, cx * 2, 0, 1, 0));
             g.strokePath(arrow, juce::PathStrokeType(2.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-            label = { 4, b.getHeight() - 28, b.getWidth() - 8, 23 };
+            label = { 4, area.getHeight() - 28, area.getWidth() - 8, 23 };
         }
         else if (role == "preview")
         {
-            const float x = 18.0f, y = b.getHeight() * 0.5f;
+            const float x = 18.0f, y = area.getHeight() * 0.5f;
             juce::Path icon;
             if (b.getToggleState()) icon.addRoundedRectangle(x - 4, y - 5, 10, 10, 1.5f);
             else { icon.startNewSubPath(x - 4, y - 6); icon.lineTo(x + 6, y); icon.lineTo(x - 4, y + 6); icon.closeSubPath(); }
@@ -325,15 +342,18 @@ public:
         }
         else if (role == "filter")
         {
-            label = { 24, 0, b.getWidth() - 29, b.getHeight() };
+            label = { 24, 0, area.getWidth() - 29, area.getHeight() };
             g.setColour(b.getToggleState() ? cobalt : cyan.withAlpha(0.85f));
-            g.fillEllipse(9.0f, b.getHeight() * 0.5f - 2.5f, 5.0f, 5.0f);
+            g.fillEllipse(9.0f, area.getHeight() * 0.5f - 2.5f, 5.0f, 5.0f);
         }
-        else if (role == "chip") label = { 3, 0, b.getWidth() - 6, b.getHeight() };
-        else if (role == "recent") label = { 10, 0, b.getWidth() - 19, b.getHeight() };
-        g.setColour(colour.withMultipliedAlpha(b.isEnabled() ? 1.0f : 0.5f));
-        g.drawFittedText(b.getButtonText(), label,
-                         role == "recent" ? juce::Justification::centredLeft : juce::Justification::centred, 1);
+        else if (role == "chip") label = { 3, 0, area.getWidth() - 6, area.getHeight() };
+        else if (role == "recent") label = { 10, 0, area.getWidth() - 19, area.getHeight() };
+        g.setColour(colour);
+        if (bool(b.getProperties().getWithDefault("randomExcluded", false))
+            && !bool(b.getProperties().getWithDefault("captionLock", false))
+            && !bool(b.getProperties().getWithDefault("lockInPadding", false))) label.removeFromRight(13);
+        vfd::ui::drawLabel(g, b.getButtonText(), {}, label.toFloat(), g.getCurrentFont(),
+                         role == "recent" ? juce::Justification::centredLeft : juce::Justification::centred);
     }
 
     void drawRotarySlider(juce::Graphics& g, int x, int y, int width, int height, float value,
@@ -412,8 +432,37 @@ public:
     }
 
     juce::Font getTextButtonFont(juce::TextButton&, int h) override { return font(juce::jmin(15.0f, h * 0.6f), true); }
-    juce::Font getComboBoxFont(juce::ComboBox& box) override { return font(box.getHeight() <= 25 ? 13.0f : 16.0f, true); }
+    juce::Font getComboBoxFont(juce::ComboBox& box) override { return font(bool(box.getProperties().getWithDefault("compactText", false)) || box.getHeight() <= 25 ? 13.0f : 16.0f, true); }
+    void drawComboBox(juce::Graphics& g, int width, int height, bool down, int bx, int by, int bw, int bh, juce::ComboBox& box) override
+    {
+        juce::LookAndFeel_V4::drawComboBox(g, width, height, down, bx, by, bw, bh, box);
+        vfd::ui::paintHeld(g, box.getLocalBounds().toFloat(), down);
+    }
+    void positionComboBoxText(juce::ComboBox& box, juce::Label& label) override
+    {
+        juce::LookAndFeel_V4::positionComboBoxText(box, label);
+        label.setMinimumHorizontalScale(1);
+        if (bool(box.getProperties().getWithDefault("randomExcluded", false))
+            && !bool(box.getProperties().getWithDefault("captionLock", false)))
+            label.setBounds(label.getBounds().withTrimmedRight(12));
+    }
     juce::Font getLabelFont(juce::Label& l) override { return l.getFont(); }
+    void drawLabel(juce::Graphics& g, juce::Label& label) override
+    {
+        if (label.isBeingEdited()) return;
+        g.setColour(label.findColour(juce::Label::backgroundColourId)); g.fillRect(label.getLocalBounds());
+        if (bool(label.getProperties().getWithDefault("valuePlate", false)))
+        {
+            g.setColour(label.findColour(juce::Label::outlineColourId));
+            g.drawRect(label.getLocalBounds(), 1);
+        }
+        g.setColour(label.findColour(juce::Label::textColourId));
+        g.setFont(label.getFont());
+        const auto area = label.getBorderSize().subtractedFrom(label.getLocalBounds()).toFloat();
+        // The complete formatted value is centred as one phrase, as on the original plates.
+        g.drawText(label.getText(), area, label.getJustificationType(), false);
+    }
+
     juce::Label* createSliderTextBox(juce::Slider& slider) override
     {
         std::unique_ptr<juce::Label> original(juce::LookAndFeel_V4::createSliderTextBox(slider));
@@ -423,8 +472,20 @@ public:
         label->setKeyboardType(juce::TextInputTarget::decimalKeyboard);
         const bool macro = static_cast<bool>(slider.getProperties().getWithDefault("macro", false));
         const bool modBar = static_cast<bool>(slider.getProperties().getWithDefault("modBar", false));
-        label->setFont(font(macro ? 23.0f : modBar ? 13.5f : 17.0f));
-        if (modBar) label->setColour(juce::Label::textColourId, cream);
+        label->setFont(modBar ? ui::modValueFont() : font(macro ? ui::macroValuePx : ui::stripValuePx));
+        label->setMinimumHorizontalScale(1);
+        label->setEditable(false, true, false);
+        if (modBar)
+        {
+            label->setColour(juce::Label::textColourId, cream);
+            label->setBorderSize(juce::BorderSize<int>(1, 5, 1, 5));
+        }
+        if (bool(slider.getProperties().getWithDefault("shapeValue", false)))
+        {
+            label->getProperties().set("valuePlate", true);
+            label->setColour(juce::Label::backgroundColourId, midnight.withAlpha(0.55f));
+            label->setColour(juce::Label::outlineColourId, cream.withAlpha(0.4f));
+        }
         return label;
     }
     juce::Slider::SliderLayout getSliderLayout(juce::Slider& slider) override
@@ -442,30 +503,14 @@ class LockButton final : public juce::Button
 {
 public:
     explicit LockButton(const juce::String& name) : Button(name) { setTitle(name); setClickingTogglesState(true); leaveKeysToHost(*this); }
-    void paintButton(juce::Graphics& g, bool over, bool) override
+    void paintButton(juce::Graphics& g, bool, bool down) override
     {
-        auto r = getLocalBounds().toFloat().reduced(3);
-        if (getToggleState() || over)
+        if (getToggleState() || bool(getProperties().getWithDefault("parameterLocked", false)))
         {
-            g.setColour(getToggleState() ? cyan : cream.withAlpha(0.45f));
-            g.fillRoundedRectangle(r, 8);
+            g.setColour(ink); g.fillPath(ui::macroLockGlyph());
+            g.setColour(cyan); g.fillEllipse(14.8f, 18, 2.4f, 2.4f);
         }
-        auto c = r.getCentre();
-        g.setColour(ink);
-        g.fillRoundedRectangle(c.x - 6, c.y - 1, 12, 10, 2);
-        juce::Path shackle;
-        shackle.startNewSubPath(c.x - 4, c.y);
-        shackle.lineTo(c.x - 4, c.y - 5);
-        shackle.cubicTo(c.x - 4, c.y - 12, c.x + 4, c.y - 12, c.x + 4, c.y - 5);
-        shackle.lineTo(c.x + 4, c.y + (getToggleState() ? 0 : -4));
-        g.strokePath(shackle, juce::PathStrokeType(2.2f));
-        g.setColour(getToggleState() ? cyan : lavender);
-        g.fillEllipse(c.x - 1.2f, c.y + 2, 2.4f, 2.4f);
-        if (hasKeyboardFocus(true))
-        {
-            g.setColour(ink);
-            g.drawRoundedRectangle(r, 8, 2);
-        }
+        vfd::ui::paintHeld(g, getLocalBounds().toFloat(), down);
     }
 };
 
@@ -479,8 +524,8 @@ public:
         Base::paintOverChildren(g);
         if (static_cast<bool>(this->getProperties().getWithDefault("randomExcluded", false)))
         {
-            g.setColour(cyan);
-            g.fillRoundedRectangle(static_cast<float>(this->getWidth() - 7), 2.0f, 4.0f, 7.0f, 1.5f);
+            if (!static_cast<bool>(this->getProperties().getWithDefault("captionLock", false)))
+                vfd::ui::drawPadlock(g, {float(this->getWidth() - (std::is_base_of_v<juce::Button, Base> ? 13 : 28)), float(this->getHeight()) * .5f - 5}, true, cyan);
         }
     }
     void mouseDown(const juce::MouseEvent& event) override
@@ -517,31 +562,56 @@ public:
     // JUCE makes the value box focusable again whenever it becomes editable (enabling the slider, a new
     // look); keep it a mouse target. Its typing field, made when you click the value, still gets the keys.
     void enablementChanged() override { ParameterControl<juce::Slider>::enablementChanged(); leaveTextBoxToHost(); }
-    void lookAndFeelChanged() override { ParameterControl<juce::Slider>::lookAndFeelChanged(); leaveTextBoxToHost(); }
-    // Clicking a knob arms its scroll wheel, so a stray wheel gesture over an
-    // untouched knob still cannot change it.
+    void lookAndFeelChanged() override
+    {
+        ParameterControl<juce::Slider>::lookAndFeelChanged();
+        valueLook = &getLookAndFeel();
+        leaveTextBoxToHost();
+    }
+    void parentHierarchyChanged() override
+    {
+        ParameterControl<juce::Slider>::parentHierarchyChanged();
+        // JUCE 9 does not call lookAndFeelChanged when a parent supplies a new
+        // inherited look. Replace the pre-parenting stock label with our
+        // ParameterValueLabel, which forwards drags and opens double-click typing.
+        if (valueLook != &getLookAndFeel()) lookAndFeelChanged();
+    }
     void mouseDown(const juce::MouseEvent& event) override
     {
-        wheelArmed = ! event.mods.isPopupMenu();
-        ParameterControl<juce::Slider>::mouseDown(event);
+        if (!isEnabled()) return;
+        if (event.mods.isPopupMenu()) { if (onContextMenu) onContextMenu(); return; }
+        fineDrag.begin(pointerAxis(event), valueToProportionOfLength(getValue()));
+        gesture = std::make_unique<juce::Slider::ScopedDragNotification>(*this);
     }
-    void mouseExit(const juce::MouseEvent& event) override
+    void mouseDrag(const juce::MouseEvent& event) override
     {
-        wheelArmed = false;
-        ParameterControl<juce::Slider>::mouseExit(event);
+        if (gesture) setValue(proportionOfLengthToValue(fineDrag.drag(pointerAxis(event), event.mods.isShiftDown(),
+            getSliderStyle() == juce::Slider::RotaryHorizontalVerticalDrag ? pixelsForFullRange : juce::jmax(1, getWidth()))), juce::sendNotificationSync);
     }
-    void mouseWheelMove(const juce::MouseEvent& event, const juce::MouseWheelDetails& details) override
-    {
-        if (hasKeyboardFocus(true) || wheelArmed) juce::Slider::mouseWheelMove(event, details);
-    }
+    void mouseUp(const juce::MouseEvent&) override { gesture.reset(); }
+    double pixelsForFullRange = 250;
+    void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override {}
 private:
     void leaveTextBoxToHost()
     {
         for (auto* child : getChildren())
-            if (dynamic_cast<juce::TextEditor*>(child) == nullptr) leaveKeysToHost(*child);
+            if (dynamic_cast<juce::TextEditor*>(child) == nullptr)
+            {
+                leaveKeysToHost(*child);
+                // LinearBar adds the slider as a label mouse listener. Our
+                // label forwards those events itself, so retain just one path.
+                if (dynamic_cast<juce::Label*>(child) != nullptr) child->removeMouseListener(this);
+            }
     }
+    double pointerAxis(const juce::MouseEvent& event) const
+    {
+        if (getSliderStyle() == juce::Slider::RotaryHorizontalVerticalDrag) return event.position.x - event.position.y;
+        return getSliderStyle() == juce::Slider::LinearVertical ? -event.position.y : event.position.x;
+    }
+    vfd::ui::FineDrag fineDrag;
+    std::unique_ptr<juce::Slider::ScopedDragNotification> gesture;
     int dragDepth = 0;
-    bool wheelArmed = false;
+    juce::LookAndFeel* valueLook = nullptr;
 };
 
 class Macro final : public juce::Component
@@ -553,6 +623,7 @@ public:
         title.setFont(font(21, true));
         title.setColour(juce::Label::textColourId, ink);
         title.setJustificationType(juce::Justification::centred);
+        title.setMinimumHorizontalScale(1);
         slider.setName(name);
         slider.setTitle(name);
         slider.setTooltip(tip);
@@ -563,7 +634,9 @@ public:
         slider.setColour(juce::Slider::textBoxBackgroundColourId, juce::Colours::transparentBlack);
         slider.setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
         slider.getProperties().set("macro", true);
-        slider.setScrollWheelEnabled(true);
+        slider.getProperties().set("captionLock", true);
+        vfd::ui::configureSlider(slider);
+        slider.pixelsForFullRange = 250;
         slider.setVelocityModeParameters(0.22, 1, 0.0, true, juce::ModifierKeys::shiftModifier);
         lock.setTooltip("Keep " + name.toLowerCase() + " through New Yoi, Mutate and preset changes. Manual edits still work.");
         addAndMakeVisible(slider);
@@ -574,7 +647,7 @@ public:
     {
         title.setBounds(0, 111, getWidth(), 26);
         slider.setBounds(0, 0, getWidth(), 160);
-        lock.setBounds(getWidth() - 31, -5, 32, 32);
+        lock.setBounds(ui::macroLockBounds(getWidth()));
     }
     FocusedSlider slider;
     juce::Label title;
@@ -842,7 +915,7 @@ constexpr int playPage = 0, shapePage = 1, modPage = 2, libraryPage = 3;
 class FolderListModel final : public juce::ListBoxModel
 {
 public:
-    std::vector<juce::String> labels;
+    std::vector<juce::String> labels, tooltips;
     int active = -1;
     std::function<void(int)> onSelect;
     int getNumRows() override { return static_cast<int>(labels.size()); }
@@ -853,8 +926,11 @@ public:
         if (on) { g.setColour(cyan.withAlpha(0.2f)); g.fillRoundedRectangle(1.0f, 1.0f, width - 2.0f, height - 2.0f, 5.0f); }
         g.setColour(on ? cobalt : cyan.withAlpha(0.85f));
         g.fillEllipse(8.0f, height * 0.5f - 2.5f, 5.0f, 5.0f);
-        text(g, labels[static_cast<size_t>(row)], { 20, 0, width - 22, height }, 13, on ? cyan : cream.withAlpha(0.88f), true);
+        g.setColour(on ? cyan : cream.withAlpha(0.88f));
+        g.setFont(font(13, true));
+        g.drawText(labels[static_cast<size_t>(row)], juce::Rectangle<int>(20, 0, width - 22, height), juce::Justification::centredLeft, true);
     }
+    juce::String getTooltipForRow(int row) override { return row >= 0 && row < static_cast<int>(tooltips.size()) ? tooltips[static_cast<size_t>(row)] : juce::String(); }
     void listBoxItemClicked(int row, const juce::MouseEvent&) override { if (onSelect) onSelect(row); }
 };
 
@@ -876,20 +952,28 @@ public:
         g.fillRoundedRectangle(r, 6.0f);
         g.setColour((over ? cyan : cream).withAlpha(ready ? 0.55f : 0.2f));
         g.drawRoundedRectangle(r, 6.0f, over ? 1.6f : 1.0f);
-        text(g, juce::String(number).paddedLeft('0', 2), { 6, 3, 24, 13 }, 11, ready ? lime : cream.withAlpha(0.4f), true);
+        const auto captionFont = font(ui::bounceCaptionPx, true);
+        const auto lines = ui::bounceCaptionLines(pending ? juce::String("RENDERING") : label,
+                                                  captionFont, float(getWidth() - ui::bounceFirstLineInset), float(getWidth() - 12));
+        const auto layout = ui::bounceCaptionLayout(captionFont, lines, float(getHeight()));
+        juce::GlyphArrangement numberGlyphs;
+        numberGlyphs.addLineOfText(captionFont, juce::String(number).paddedLeft('0', 2), 6, layout.baselines[0]);
+        g.setColour(ready ? lime : cream.withAlpha(0.4f)); numberGlyphs.draw(g);
         if (ready)
         {
             g.setColour(cyan.withAlpha(0.7f));
             for (int i = 0; i < 9; ++i)
             {
                 const float h = 2.0f + 6.0f * std::abs(std::sin(static_cast<float>(number * 7 + i) * 0.9f));
-                g.fillRect(getWidth() - 34.0f + i * 3.0f, 9.0f - h * 0.5f, 1.6f, h);
+                g.fillRect(getWidth() - 34.0f + i * 3.0f, layout.firstCentre - h * 0.5f, 1.6f, h);
             }
         }
-        g.setFont(font(10.5f, true));
         g.setColour(cream.withAlpha(ready ? 0.9f : 0.45f));
-        g.drawFittedText(pending ? juce::String("RENDERING") : label.toUpperCase(),
-                         getLocalBounds().reduced(6, 0).withTrimmedTop(16), juce::Justification::topLeft, 2, 0.8f);
+        // Centre the visible lettering, rather than two font line-height boxes.
+        juce::GlyphArrangement nameGlyphs;
+        nameGlyphs.addLineOfText(captionFont, lines[0], 30, layout.baselines[0]);
+        nameGlyphs.addLineOfText(captionFont, lines[1], 6, layout.baselines[1]);
+        nameGlyphs.draw(g);
     }
     void mouseEnter(const juce::MouseEvent&) override { repaint(); }
     void mouseExit(const juce::MouseEvent&) override { repaint(); }
@@ -914,9 +998,9 @@ class YoiBoiEditor::Impl final : public juce::Component, private juce::Timer, pr
 public:
     using SliderAttachment = juce::AudioProcessorValueTreeState::SliderAttachment;
 
-    Impl(juce::AudioProcessorValueTreeState& s, EditorCallbacks cb) : state(s), callbacks(std::move(cb)), shellArtwork(juce::ImageCache::getFromMemory(BinaryData::HandheldShellfullbleed_png, BinaryData::HandheldShellfullbleed_pngSize)), gesture(s), tooltip(this, 650)
+    Impl(juce::AudioProcessorValueTreeState& s, EditorCallbacks cb) : state(s), callbacks(std::move(cb)), shellArtwork(juce::ImageCache::getFromMemory(BinaryData::HandheldShellfullbleed_png, BinaryData::HandheldShellfullbleed_pngSize)), gesture(s), tooltip(*theme)
     {
-        setLookAndFeel(&theme);
+        setLookAndFeel(theme.get());
         const std::array<juce::String, 4> tabNames { "PLAY", "SHAPE", "MOD", "LIBRARY" };
         for (int i = 0; i < 4; ++i)
         {
@@ -928,7 +1012,7 @@ public:
             tab.onClick = [this, i] { showPage(i); };
         }
         tabs[static_cast<size_t>(modPage)].setTooltip("Talk motion, pitch, tone and articulation (latest sound engine).");
-        setupButton(zoom, "ZOOM 100%", true);
+        setupButton(zoom, "SIZE 100%", true);
         zoom.setTitle("Interface zoom and settings");
         zoom.getProperties().set("role", "utility");
         zoom.getProperties().set("fontSize", 12.0f);
@@ -943,8 +1027,10 @@ public:
         newYoi.getProperties().set("fontSize", 34.0f);
         newYoi.getProperties().set("italic", true);
         newYoi.getProperties().set("role", "primary");
-        newYoi.setTooltip("Generate a fresh talking bass. Excluded parameters stay put. Use Save Preset to keep a sound.");
-        newYoi.onClick = [this] { if (callbacks.newYoi) callbacks.newYoi(); toast(juce::String::fromUTF8("New sound ready — not saved")); refreshLibrary(); };
+        newYoi.setTooltip(vfd::ui::words::generate);
+        newYoi.onClick = [this] { if (allLocked) { toast(vfd::ui::allLockedMessage); return; }
+            if (callbacks.newYoi) callbacks.newYoi();
+            toast(callbacks.statusText ? callbacks.statusText() : juce::String("New sound ready")); refreshLibrary(); updateValues(); };
         setupButton(mutate, "MUTATE");
         mutate.getProperties().set("fontSize", 27.0f);
         mutate.getProperties().set("italic", true);
@@ -964,8 +1050,29 @@ public:
         setupButton(randomPreset, "RANDOM", true);
         randomPreset.setTitle("Random preset");
         randomPreset.getProperties().set("role", "randomPreset");
-        randomPreset.setTooltip("Load a random preset from the sounds the Library is showing. New Yoi makes a brand-new sound instead.");
+        randomPreset.setTooltip(vfd::ui::words::shuffle);
         randomPreset.onClick = [this] { loadRandomPreset(); };
+
+        for (auto* b : {&presetName, &presetMenu, &presetPrevious, &presetNext, &presetSave})
+        {
+            setupButton(*b, b == &presetMenu ? juce::String::fromUTF8("⌄") : b == &presetPrevious ? juce::String::fromUTF8("‹")
+                         : b == &presetNext ? juce::String::fromUTF8("›") : b == &presetSave ? "SAVE" : "", true);
+            b->getProperties().set("role", b == &presetName ? "presetName" : "chip");
+            b->getProperties().set("fontSize", b == &presetName ? ui::heroNamePx : b == &presetSave ? 11.0f : 18.0f);
+        }
+        presetName.setTitle("Preset name"); presetMenu.setTitle("Preset menu");
+        presetPrevious.setTitle("Previous preset"); presetNext.setTitle("Next preset"); presetSave.setTitle("Save preset");
+        presetPrevious.onClick = [this] { stepPreset(-1); }; presetNext.onClick = [this] { stepPreset(1); };
+        presetSave.onClick = [this] { showSaveDialog(); };
+        for (auto* b : {&presetName, &presetMenu})
+        {
+            vfd::ui::openMenuOnPress(*b);
+            b->onClick = [safe = juce::Component::SafePointer<Impl>(this)] {
+                juce::MessageManager::callAsync([safe] { if (safe) safe->showPresetMenu(); });
+            };
+        }
+        presetPrevious.setTooltip("Load the previous saved preset, keeping locks.");
+        presetNext.setTooltip("Load the next saved preset, keeping locks.");
 
         family.addItemList({ "ALL FAMILIES", "RUBBER", "METAL", "THROAT", "SQUEAK" }, 1);
         family.setSelectedId(1, juce::dontSendNotification);
@@ -1017,18 +1124,24 @@ public:
         leaveKeysToHost(subMode);
         subMode.setTooltip("Off mutes the sine sub. Direct adds it after the body distortion. Driven saturates the sub.");
         subMode.onChange = [this] { if (! updatingInspector) setParam("sub_mode", (subMode.getSelectedId() - 1) / 2.0f); };
+        subMode.getProperties().set("captionLock", true);
+        subMode.getProperties().set("compactText", true);
         addAndMakeVisible(subMode); bindContext(subMode, "sub_mode");
         setupButton(lowCut, "BODY LOW-CUT", true);
         lowCut.getProperties().set("role", "filter");
         lowCut.getProperties().set("fontSize", 12.0f);
+        // Keep the BEFORE caption centred in its original well; the lock fits in the right padding.
+        lowCut.getProperties().set("lockInPadding", true);
         lowCut.setTooltip("Remove sub frequencies from the talking body so the direct sine stays clean.");
         lowCut.onClick = [this] { setParam("low_cut", readActual(state, "low_cut", 1) < 0.5f ? 1.0f : 0.0f); };
         bindContext(lowCut, "low_cut");
-        lengthFeel.addItemList(juce::StringArray { "STRAIGHT", juce::String::fromUTF8("TRIPLET · 2/3"), juce::String::fromUTF8("DOTTED · 3/2") }, 1);
+        lengthFeel.addItemList(juce::StringArray { "STRAIGHT", juce::String("TRIPLET"), juce::String("DOTTED") }, 1);
         lengthFeel.setTitle("Length rhythm");
         leaveKeysToHost(lengthFeel);
         lengthFeel.setTooltip("Apply straight, triplet or dotted timing to the Length division. Available when Sync is on.");
         lengthFeel.onChange = [this] { if (! updatingInspector) setParam("length_feel", (lengthFeel.getSelectedId() - 1) / 2.0f); };
+        lengthFeel.getProperties().set("captionLock", true);
+        lengthFeel.getProperties().set("compactText", true);
         addAndMakeVisible(lengthFeel); bindContext(lengthFeel, "length_feel");
         setupButton(preview, "PREVIEW", true);
         preview.getProperties().set("role", "preview");
@@ -1048,7 +1161,7 @@ public:
         }
 
         gesture.openShape = [this] { showPage(1); };
-        gesture.selectPoint = [this](int p) { selectedPoint.setSelectedId(p + 1, juce::dontSendNotification); syncShapeInspector(); };
+        gesture.selectPoint = [this](int p) { selectedPoint.setSelectedId(p + 1, juce::dontSendNotification); syncShapeInspector(); repaint(103, 310, 667, 50); };
         gesture.beginEdit = [this] { beginEdit("Edit mouth motion"); };
         gesture.endEdit = [this] { endEdit(); };
         gesture.contextMenu = [this](const juce::String& id) { showParameterMenu(id, gesture); };
@@ -1057,16 +1170,19 @@ public:
         selectedPoint.setSelectedId(2, juce::dontSendNotification);
         selectedPoint.setTitle("Selected gesture point");
         leaveKeysToHost(selectedPoint);
-        selectedPoint.onChange = [this] { gesture.selected = selectedPoint.getSelectedId() - 1; syncShapeInspector(); gesture.repaint(); };
+        selectedPoint.onChange = [this] { gesture.selected = selectedPoint.getSelectedId() - 1; syncShapeInspector(); gesture.repaint(); repaint(103, 310, 667, 50); };
         pose.addItemList(vowels, 1); pose.setSelectedId(4, juce::dontSendNotification); pose.setTitle("Vowel pose");
         leaveKeysToHost(pose);
         pose.onChange = [this] { if (! updatingInspector) setParam(poseId(), static_cast<float>(pose.getSelectedId() - 1) / (latestEngine ? 8.0f : 4.0f)); };
+        pose.getProperties().set("captionLock", true);
         pose.onContextMenu = [this] { showParameterMenu(poseId(), pose); };
         setupButton(snap, "TIME SNAP", true);
         snap.setClickingTogglesState(true); snap.setToggleState(true, juce::dontSendNotification);
         snap.onClick = [this] { gesture.snap = snap.getToggleState(); };
         snap.setTooltip("Snap dragged Body timing to 5% steps. Vowels always use five curated poses.");
         setupButton(resetShape, "RESET SHAPE", true);
+        resetShape.getProperties().set("fontSize", 17.0f);
+        resetShape.getProperties().set("role", "chip");
         resetShape.setTooltip("Restore this family's mouth motion. This action can be undone.");
         resetShape.onClick = [this] {
             if (callbacks.resetShape) callbacks.resetShape();
@@ -1153,7 +1269,7 @@ public:
             button.onClick = [this, i] { activeFilter = i; showingBounces = false; refreshLibrary(); };
         }
         folderList.setModel(&folderModel);
-        folderList.setRowHeight(18);
+        folderList.setRowHeight(23);
         folderList.setOutlineThickness(0);
         folderList.setTitle("Preset folders");
         folderList.setColour(juce::ListBox::backgroundColourId, juce::Colours::transparentBlack);
@@ -1189,15 +1305,22 @@ public:
         bounceGo.setTitle("Bounce variations");
         bounceGo.setTooltip("Render New Yoi or Mutate variations of a one-bar phrase at the host tempo to WAV files. Locks and exclusions apply.");
         bounceGo.onClick = [this] { startBounce(); };
+        bounceViewport.setViewedComponent(&bounceTileContent, false);
+        bounceViewport.setScrollBarsShown(true, false);
+        bounceViewport.setScrollBarThickness(8);
+        bounceViewport.setScrollOnDragMode(juce::Viewport::ScrollOnDragMode::never);
+        bounceViewport.setTitle("Bounce variations; scroll for more");
+        leaveKeysToHost(bounceViewport);
+        addChildComponent(bounceViewport);
         for (int i = 0; i < static_cast<int>(tiles.size()); ++i)
         {
             auto& tile = tiles[static_cast<size_t>(i)];
             tile.number = i + 1;
             tile.setTooltip("Click to load this variation (Undo returns). Drag the tile into your DAW to use the WAV.");
             tile.onLoad = [this, i] { if (callbacks.loadBounceVariant) { callbacks.loadBounceVariant(i); toast("Variation " + juce::String(i + 1) + " loaded"); } };
-            addChildComponent(tile);
+            bounceTileContent.addChildComponent(tile);
         }
-        search.setTextToShowWhenEmpty("Search sounds", cream.withAlpha(0.55f));
+        search.setTextToShowWhenEmpty("Search sounds", vfd::ui::screenText(cream, ink));
         search.setTitle("Search sounds");
         search.setFont(font(14));
         search.onTextChange = [this] { refreshLibrary(); };
@@ -1206,7 +1329,7 @@ public:
         search.onEscapeKey = [this] { releaseSearch(); };
         addAndMakeVisible(search);
         library.setModel(this);
-        library.setRowHeight(27);
+        library.setRowHeight(ui::libraryRowHeight);
         library.setOutlineThickness(0);
         library.setTitle("Presets. Select a row, then double-click it or press LOAD.");
         library.setMultipleSelectionEnabled(false);
@@ -1218,24 +1341,65 @@ public:
 
         auto infoTypeface = juce::Typeface::createSystemTypefaceFor(
             BinaryData::ChakraPetchSemiBold_ttf, BinaryData::ChakraPetchSemiBold_ttfSize);
-        infoButton = std::make_unique<vfd::InfoButton>(vfd::themeFor("YOI-BOI"), infoTypeface);
-        infoOverlay = std::make_unique<vfd::InfoOverlay>("YOI-BOI", vfd::themeFor("YOI-BOI"),
+        const auto infoTheme = vfd::themeFor("YOI-BOI");
+        infoButton = std::make_unique<vfd::InfoButton>(infoTheme, infoTypeface);
+        infoButton->paintKey = [infoTheme, infoTypeface](juce::Graphics& g, juce::Rectangle<float> bounds,
+                                                       bool over, bool down)
+        {
+            // Restore the original resin key; shared INFO owns the update light and behaviour.
+            juce::Graphics::ScopedSaveState saved(g);
+            const auto scale = juce::jmin(bounds.getWidth() / 96.0f, bounds.getHeight() / 38.0f);
+            g.addTransform(juce::AffineTransform::scale(scale).translated(
+                bounds.getX() + (bounds.getWidth() - 96.0f * scale) * 0.5f,
+                bounds.getY() + (bounds.getHeight() - 38.0f * scale) * 0.5f));
+            const juce::Rectangle<float> socket(1, 1, 94, 36);
+            g.setColour(juce::Colours::black.withAlpha(0.44f));
+            g.fillRoundedRectangle(socket.translated(0, 1), 11);
+            g.setGradientFill(juce::ColourGradient(infoTheme.socket.darker(0.5f), 0, 1,
+                                                  infoTheme.socket.brighter(0.32f), 0, 37, false));
+            g.fillRoundedRectangle(socket, 10);
+            g.setColour(infoTheme.accent.withAlpha(0.25f));
+            g.drawRoundedRectangle(socket.reduced(0.5f), 10, 0.8f);
+            g.setColour(juce::Colours::black.withAlpha(0.73f));
+            g.fillRoundedRectangle({ 5, 4, 86, 29 }, 8);
+            const auto cap = juce::Rectangle<float>(7, down ? 7.0f : 5.0f, 82, 26);
+            if (!down) {
+                g.setColour(infoTheme.keyBottom.darker(0.7f));
+                g.fillRoundedRectangle(cap.translated(0, 3), 7);
+            }
+            const auto top = over ? infoTheme.keyTop.brighter(0.12f) : infoTheme.keyTop;
+            g.setGradientFill(juce::ColourGradient(top, 0, cap.getY(), infoTheme.keyBottom,
+                                                  0, cap.getBottom(), false));
+            g.fillRoundedRectangle(cap, 7);
+            g.setColour(juce::Colours::white.withAlpha(down ? 0.30f : 0.75f));
+            g.drawRoundedRectangle(cap.reduced(0.65f), 6.2f, 0.8f);
+            g.setColour(infoTheme.accent.withAlpha(0.24f));
+            g.drawHorizontalLine(static_cast<int>(cap.getBottom() - 2), 15, 81);
+            g.setFont(vfd::font(infoTypeface, 12.5f).withExtraKerningFactor(0.16f));
+            g.setColour(infoTheme.keyInk);
+            g.drawText("INFO", cap.translated(0, -0.3f), juce::Justification::centred, false);
+        };
+        infoOverlay = std::make_unique<vfd::InfoOverlay>("YOI-BOI", infoTheme,
             BinaryData::VfdLogo_svg, static_cast<size_t>(BinaryData::VfdLogo_svgSize), infoTypeface);
         infoButton->onClick = [this] { infoOverlay->open(infoButton.get()); };
         addAndMakeVisible(*infoButton);
-        addChildComponent(*infoOverlay);
+        // Parent INFO to the untransformed editor in the outer constructor.
         refreshLibrary();
         updateValues();
         setSize(designWidth, designHeight);
         showPage(0);
-        startTimerHz(30);
+        startTimer(33);
+        addMouseListener(this, true);
     }
 
     ~Impl() override
     {
         stopTimer();
+        removeMouseListener(this);
+        if (saveWindow) { saveWindow->setVisible(false); saveWindow->exitModalState(0); }
         library.setModel(nullptr);
         folderList.setModel(nullptr);
+        bounceViewport.setViewedComponent(nullptr, false);
         modAttachments.clear();
         for (auto& attachment : macroAttachments) attachment.reset();
         glideAttachment.reset(); outputAttachment.reset(); bodyAttachment.reset(); curveAttachment.reset();
@@ -1245,6 +1409,7 @@ public:
     void setupButton(juce::TextButton& button, const juce::String& name, bool dark = false)
     {
         button.setButtonText(name); button.setTitle(name);
+        button.getProperties().set("fontSize", 18.0f);
         leaveKeysToHost(button);
         button.getProperties().set("dark", dark); addAndMakeVisible(button);
     }
@@ -1252,6 +1417,7 @@ public:
                        const juce::StringArray& items, const juce::String& tip)
     {
         box.addItemList(items, 1);
+        box.getProperties().set("compactText", true);
         box.setTitle(title);
         box.setTooltip(tip);
         leaveKeysToHost(box);
@@ -1342,6 +1508,7 @@ public:
         if (! callbacks.setParameterLock || ! callbacks.isParameterLocked) return;
         const auto* parameter = state.getParameter(id);
         juce::PopupMenu menu;
+        menu.setLookAndFeel(theme.get());
         menu.addSectionHeader(parameter != nullptr ? parameter->getName(50) : id);
         const bool excluded = callbacks.isParameterLocked(id);
         menu.addItem(1, "Lock (randomizing and presets leave it alone)", true, excluded);
@@ -1363,8 +1530,8 @@ public:
         }
         // A right-click menu opens at the pointer; hanging it from the control put it under the
         // whole gesture pad.
-        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&target).withMousePosition(),
-            [safe = juce::Component::SafePointer<Impl>(this), id, excluded](int result) {
+        menu.showMenuAsync(vfd::ui::menuOptions(target),
+            [safe = juce::Component::SafePointer<Impl>(this), keepLook = theme, id, excluded](int result) {
                 if (safe == nullptr) return;
                 if (result == 1)
                 {
@@ -1388,19 +1555,14 @@ public:
     void showZoomMenu()
     {
         juce::PopupMenu menu;
+        menu.setLookAndFeel(theme.get());
         menu.addSectionHeader("DEVICE SIZE");
         auto* editor = findParentComponentOfClass<YoiBoiEditor>();
         const int current = editor != nullptr ? juce::roundToInt(editor->getWidth() * 100.0 / shellWidth) : 100;
-        // Offer only sizes that fit the screen the device is on (150% doesn't fit a 13-14" laptop).
         const auto* display = editor != nullptr ? juce::Desktop::getInstance().getDisplays().getDisplayForRect(editor->getScreenBounds())
                                                 : juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
-        for (const int percent : { 90, 100, 125, 150 })
-        {
-            const bool fits = display == nullptr || percent <= 90
-                || (shellWidth * percent / 100 <= display->userBounds.getWidth()
-                    && shellHeight * percent / 100 + 60 <= display->userBounds.getHeight());
-            menu.addItem(percent, juce::String(percent) + "%", fits || current == percent, current == percent);
-        }
+        const auto area = display != nullptr ? display->userBounds.toNearestInt() : juce::Rectangle<int>(0, 0, 1920, 1080);
+        vfd::ui::addSizeMenuItems(menu, {shellWidth, shellHeight}, area, current);
         menu.addSeparator();
         menu.addSectionHeader(juce::String("YOI-BOI ") + versionString);
         const int engine = callbacks.soundEngine ? callbacks.soundEngine() : 4;
@@ -1413,9 +1575,10 @@ public:
         }
         else menu.addItem(10, "Latest sound engine", false, true);
         if (callbacks.audioSettings) { menu.addSeparator(); menu.addItem(2, "Audio / MIDI settings"); }
-        menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&zoom),
-            [safe = juce::Component::SafePointer<Impl>(this)](int result) {
+        menu.showMenuAsync(vfd::ui::menuOptions(zoom),
+            [safe = juce::Component::SafePointer<Impl>(this), keepLook = theme, area](int result) {
                 if (safe == nullptr) return;
+                if (result == 1000) result = vfd::ui::largestFittingSize({shellWidth, shellHeight}, area);
                 if (result == 2 && safe->callbacks.audioSettings) safe->callbacks.audioSettings();
                 else if (result == 11 && safe->callbacks.useLatestSoundEngine)
                 {
@@ -1431,8 +1594,8 @@ public:
                     }
             });
     }
-    void beginEdit(const juce::String& name) { if (callbacks.beginEdit) callbacks.beginEdit(name); }
-    void endEdit() { if (callbacks.endEdit) callbacks.endEdit(); }
+    void beginEdit(const juce::String& name) { idle.userInput(vfd::ui::monotonicMs()); if (callbacks.beginEdit) callbacks.beginEdit(name); }
+    void endEdit() { if (callbacks.endEdit) callbacks.endEdit(); updateValues(); }
     void setParam(const juce::String& id, float normalised, bool transaction = true)
     {
         if (auto* parameter = state.getParameter(id))
@@ -1446,6 +1609,8 @@ public:
                             const juce::String& suffix, std::unique_ptr<SliderAttachment>& attachment)
     {
         slider.setTitle(name); slider.setName(name);
+        slider.getProperties().set("captionLock", true);
+        slider.getProperties().set("shapeValue", id == "body_time" || id == "curve");
         slider.setSliderStyle(juce::Slider::LinearHorizontal);
         slider.setTextBoxStyle(juce::Slider::TextBoxRight, false, 68, 28);
         slider.setColour(juce::Slider::textBoxTextColourId, cream);
@@ -1554,7 +1719,7 @@ public:
             g.fillPath(stripe);
         }
         g.setFont(displayFont(66)); g.setColour(cream.brighter(0.12f));
-        g.drawFittedText("YOI-BOI", { 145, 37, 193, 42 }, juce::Justification::centredLeft, 1);
+        g.drawFittedText("YOI-BOI", {145, 37, 193, 42}, juce::Justification::centredLeft, 1);
         g.setFont(font(11, true, true).withExtraKerningFactor(0.19f));
         const bool originalSound = callbacks.soundEngine && callbacks.soundEngine() < 4;
         g.drawText(originalSound ? "ORIGINAL SOUND" : "TALKING BASS SYNTH",
@@ -1573,42 +1738,46 @@ public:
 
         if (page == modPage)
         {
-            text(g, patchName.toUpperCase() + "  /  MOD", { 104, 116, 330, 20 }, 17, cyan, true);
+            if (latestEngine)
+            {
+                const auto note = ui::modRoutingNoteBounds();
+                text(g, "SUB PLAYS ON THE SUB OUTPUT", note, 11, lime, true, juce::Justification::centredRight);
+                if (!subOutputActive)
+                    text(g, "WHEN ENABLED IN YOUR HOST", note.translated(0, 13), 11, lime, true, juce::Justification::centredRight);
+            }
             const std::array<const char*, modColumns> titles { "TALK", "PITCH", "TONE", "ATTACK / RELEASE" };
-            const std::array<std::array<const char*, 4>, modColumns> captions {{
-                {{ "MOTION", "RATE", "FEEL", "BARS" }},
-                {{ "BEND", "GLIDE", "DROP / RISE", "DROP TIME" }},
-                {{ "SHAPER", "SQUASH", "WIDTH", "SUB" }},
-                {{ "ONSET", "CONSONANT", "LEVEL", "RELEASE" }} }};
             for (int column = 0; column < modColumns; ++column)
             {
                 const int x = modColumnX(column);
-                text(g, titles[static_cast<size_t>(column)], { x, 141, modColumnWidth, 19 }, 15, cyan, true);
-                g.setColour(cyan.withAlpha(0.25f)); g.drawLine(static_cast<float>(x), 162.0f, static_cast<float>(x + modColumnWidth), 162.0f, 1.0f);
-                for (int row = 0; row < 4; ++row)
-                    if (const auto* caption = captions[static_cast<size_t>(column)][static_cast<size_t>(row)]; caption[0] != 0)
-                        text(g, caption, { x, modRowY(row), modColumnWidth, 13 }, 11, cream.withAlpha(0.72f), true);
+                text(g, titles[static_cast<size_t>(column)], { x, 158, modColumnWidth, 20 }, 15, cyan, true);
+                g.setColour(cyan.withAlpha(.25f)); g.drawLine(float(x), 182, float(x + modColumnWidth), 182, 1);
             }
-            if (statusUntil <= juce::Time::getMillisecondCounterHiRes())
+            for (const auto& field : modFields)
             {
-                if (! latestEngine)
-                    text(g, "ORIGINAL SOUND: ZOOM > USE LATEST SOUND TO ENABLE MOD", { 330, 116, 437, 20 }, 11, lime, true, juce::Justification::centredRight);
-                else if (subOutputActive)
-                    text(g, "SUB PLAYS ON THE SUB OUTPUT", { 330, 116, 437, 20 }, 11, lime, true, juce::Justification::centredRight);
+                if (!field.control->isVisible()) continue;
+                const auto bounds = field.control->getBounds();
+                text(g, field.caption, {bounds.getX(), bounds.getY() - 17, bounds.getWidth(), 16}, 11, cream.withAlpha(0.72f), true);
+                const auto id = field.control->getProperties().getWithDefault("parameterId", juce::String()).toString();
+                if (callbacks.isParameterLocked && callbacks.isParameterLocked(id))
+                {
+                    const float width = juce::GlyphArrangement::getStringWidth(font(11, true), field.caption);
+                    vfd::ui::drawPadlock(g, {bounds.getX() + width + 3, float(bounds.getY() - 14)}, true, cyan);
+                }
             }
+            if (statusUntil > juce::Time::getMillisecondCounterHiRes())
+                text(g, status, {104, 339, 420, 20}, 11, cream, true);
+            else if (!latestEngine)
+                text(g, juce::String::fromUTF8("ORIGINAL SOUND · SIZE > USE LATEST SOUND TO EDIT MOD"), {104, 339, 662, 20}, 11, cream, true);
         }
         else if (page != libraryPage)
         {
-            text(g, familyText.toUpperCase() + (page == 1 ? "  /  SHAPE" : "  /  MOUTH MOTION"),
-                 { 104, 116, 390, 20 }, 17, cyan, true);
-            g.setFont(displayFont(42)); g.setColour(cyan.brighter(0.15f));
-            // Ends short of the Random preset die and Favorite star that follow the name.
-            g.drawFittedText(patchName, { 103, 132, 441, 38 }, juce::Justification::centredLeft, 1);
+            text(g, familyText.toUpperCase() + (page == shapePage ? "  /  SHAPE" : "  /  MOUTH MOTION"),
+                 {104, 116, 330, 20}, 17, cyan, true);
             if (page == 0)
             {
                 if (callbacks.waveform)
                 {
-                    const auto samples = callbacks.waveform();
+                    const auto& samples = displayedWaveform;
                     float peak = 0.02f;
                     for (const auto sample : samples) peak = juce::jmax(peak, std::abs(sample));
                     for (int i = 0; i < static_cast<int>(samples.size()); ++i)
@@ -1623,59 +1792,69 @@ public:
                     }
                 }
                 // The lock warning first, then a fresh message; otherwise the hint that the motion is editable.
-                const auto prompt = allLocked ? juce::String("UNLOCK A CONTROL TO GENERATE")
+                const auto prompt = allLocked ? juce::String(vfd::ui::allLockedMessage)
                                   : statusUntil > juce::Time::getMillisecondCounterHiRes() ? status
                                   : juce::String("CLICK THE MOTION TO SHAPE IT");
-                text(g, prompt.toUpperCase(), { 338, 116, 284, 20 }, 11, lime, true, juce::Justification::centredRight);
+                text(g, prompt.toUpperCase(), ui::playPromptBounds(), 11, lime, true, juce::Justification::centredRight);
             }
             else
             {
-                text(g, "SOURCE: FM  /  " + juce::String(callbacks.fmRatio ? callbacks.fmRatio() : 2.0f, 1) + ":1",
-                     { 611, 155, 154, 18 }, 12, cyan.withAlpha(0.85f), true, juce::Justification::centredRight);
+                if (statusUntil > juce::Time::getMillisecondCounterHiRes())
+                    text(g, status, ui::shapeSourceBounds(), 12, lime, true, juce::Justification::centredRight);
+                else
+                    text(g, "SOURCE: FM / " + juce::String(callbacks.fmRatio ? callbacks.fmRatio() : 2.0f, 1) + ":1",
+                         ui::shapeSourceBounds(), 12, cyan.withAlpha(0.85f), true, juce::Justification::centredRight);
                 g.setColour(cyan.withAlpha(0.27f)); g.drawLine(102, 310, 767, 310, 1);
                 text(g, "POINT", { 103, 312, 70, 19 }, 14, cyan, true);
                 text(g, "VOWEL", { 223, 312, 75, 19 }, 14, cyan, true);
                 text(g, "BODY TIME", { 326, 312, 103, 19 }, 14, cyan, true);
                 text(g, "CURVE", { 461, 312, 80, 19 }, 14, cyan, true);
+                drawCaptionLock(g, poseId(), "VOWEL", 223, 312, 14, 19);
+                drawCaptionLock(g, "body_time", "BODY TIME", 326, 312, 14, 19);
+                drawCaptionLock(g, "curve", "CURVE", 461, 312, 14, 19);
             }
         }
         else
         {
-            text(g, "YOUR SOUNDS", { 104, 117, 265, 21 }, 15, cyan, true);
-            g.setColour(cyan.withAlpha(0.28f)); g.drawVerticalLine(569, 121, 372);
-            text(g, "FOLDERS", { 104, 259, 132, 14 }, 10, cyan.withAlpha(0.85f), true);
+
+            g.setColour(cyan.withAlpha(0.28f)); g.drawVerticalLine(569, 151, 363);
+            text(g, "FOLDERS", {104, 273, 132, 18}, 10, cyan.withAlpha(0.85f), true);
             if (showingBounces)
             {
-                text(g, "BOUNCED VARIATIONS  /  CLICK TO LOAD, DRAG TO YOUR DAW", { 254, 169, 300, 17 }, 10, cyan.withAlpha(0.85f), true);
+                text(g, juce::String::fromUTF8("CLICK TO LOAD · DRAG WAV TO DAW"), {254, 181, 300, 18}, 10, cream, true);
                 if (bounceTotal == 0)
                     text(g, "Press BOUNCE to render variations of this sound.", { 254, 238, 300, 48 }, 13, cream.withAlpha(0.76f));
                 text(g, juce::String(bounceReady) + " FILES", { 346, 347, 82, 20 }, 10, cyan, true);
             }
             else
             {
-                text(g, "NAME", { 262, 169, 185, 17 }, 10, cyan.withAlpha(0.85f), true);
-                text(g, "FOLDER", { 420, 169, 82, 17 }, 10, cyan.withAlpha(0.85f), true);
-                text(g, "FAMILY", { 492, 169, 56, 17 }, 10, cyan.withAlpha(0.85f), true);
+                text(g, "NAME", {263, 181, 149, 18}, 10, cyan.withAlpha(0.85f), true);
+                text(g, "FOLDER", {421, 181, 74, 18}, 10, cyan.withAlpha(0.85f), true);
+                text(g, "FAMILY", {500, 181, 52, 18}, 10, cyan.withAlpha(0.85f), true);
                 if (filtered.empty()) text(g, "No sounds match this view.", { 252, 238, 302, 48 }, 13, cream.withAlpha(0.76f));
                 text(g, juce::String(filtered.size()) + " SOUNDS", { 346, 347, 82, 20 }, 10, cyan, true);
             }
-            text(g, "CURRENT SOUND", { 587, 165, 171, 20 }, 13, cyan, true);
+            text(g, statusUntil > juce::Time::getMillisecondCounterHiRes() ? status
+                           : juce::String(edited ? "CURRENT SOUND *" : "CURRENT SOUND"), {587, 165, 138, 20}, 13, cyan, true);
             g.setFont(displayFont(21)); g.setColour(cream);
-            g.drawFittedText(patchName, { 587, 187, 171, 28 }, juce::Justification::centredLeft, 1);
-            text(g, familyText.toUpperCase(), { 587, 214, 171, 19 }, 13, cyan, true);
+            g.drawText(patchName, juce::Rectangle<int>(587, 187, 171, 28), juce::Justification::centredLeft, true);
+            text(g, familyText.toUpperCase(), {587, 214, 171, 19}, 13, cyan, true);
             g.setColour(cyan.withAlpha(0.28f)); g.drawLine(588, 238, 761, 238, 1);
-            text(g, "BOUNCE VARIATIONS", { 587, 244, 180, 20 }, 13, cyan, true);
+            text(g, "BOUNCE VARIATIONS", {587, 244, 180, 20}, 13, cyan, true);
             // Two single lines, each shortened to fit, so a long folder name never spills.
             const auto statusLines = juce::StringArray::fromLines(bounceStatusText);
             for (int line = 0; line < juce::jmin(2, statusLines.size()); ++line)
-                text(g, statusLines[line], { 587, 326 + line * 15, 180, 15 }, 10, cream.withAlpha(0.8f), true);
+                text(g, statusLines[line], ui::bounceStatusBounds(line), 10, cream.withAlpha(0.8f), true);
         }
-        if (page != 0 && statusUntil > juce::Time::getMillisecondCounterHiRes())
-            text(g, status, { 325, 116, 230, 21 }, 13, lime, true, juce::Justification::centredRight);
+
         g.setColour(cyan.withAlpha(0.2f)); g.drawLine(103, 367, 767, 367, 1);
-        text(g, "SUB", { 104, 372, 31, 23 }, 12, cyan, true);
-        text(g, "LENGTH", { 424, 372, 61, 23 }, 12, cyan, true);
-        text(g, "RIGHT-CLICK TO LOCK", { 634, 372, 135, 23 }, 10, cream.withAlpha(0.65f), false, juce::Justification::centredRight);
+        text(g, "SUB", {104, 372, 31, 23}, 12, cyan, true);
+        text(g, "LENGTH", {424, 372, 61, 23}, 12, cyan, true);
+        text(g, "RIGHT-CLICK TO LOCK", { 634, 372, 135, 23 }, 10, juce::Colours::white.withAlpha(.75f), false, juce::Justification::centredRight);
+        drawCaptionLock(g, "sub_mode", "SUB", 104, 372, 12, 23);
+        drawCaptionLock(g, "length_feel", "LENGTH", 424, 372, 12, 23);
+        drawCaptionLock(g, "glide_ms", "GLIDE", 408, 620, 15, 24);
+        drawCaptionLock(g, "output_db", "OUTPUT", 709, 620, 15, 24);
         text(g, "GLIDE", { 408, 620, 55, 24 }, 15, midnight, true);
         text(g, "OUTPUT", { 709, 620, 62, 24 }, 15, midnight, true);
         drawMeters(g);
@@ -1683,59 +1862,62 @@ public:
 
     void resized() override
     {
-        zoom.setBounds(347, 65, 82, 24); close.setBounds(433, 65, 26, 24);
+        seatButton(zoom, {347, 65, 82, 24}); seatButton(close, {433, 65, 26, 24});
         for (int i = 0; i < 4; ++i) tabs[static_cast<size_t>(i)].setBounds(552 + i * 89, 44, 87, 37);
         newYoi.setBounds(820, 104, 202, 133);
         mutate.setBounds(820, 251, 202, 62);
         undo.setBounds(820, 331, 96, 60); redo.setBounds(925, 331, 97, 60);
-        family.setBounds(page == libraryPage ? 585 : 631, 120, page == libraryPage ? 143 : 135, 28);
-        favorite.setBounds(page == libraryPage ? 730 : 582, page == libraryPage ? 118 : 136, 34, 34);
-        // Random preset: just before the star at the end of the sound's name; on the Library, after the
-        // YOUR SOUNDS heading of the list it draws from.
-        randomPreset.setBounds(page == libraryPage ? juce::Rectangle<int>(188, 115, 26, 26) : juce::Rectangle<int>(548, 136, 34, 34));
-        abA.setBounds(631, 152, 40, 22); abB.setBounds(673, 152, 40, 22); abCopy.setBounds(715, 152, 52, 22);
+        const auto row = ui::presetLayout(page);
+        jassert(row.fits);
+        presetName.setBounds(row.name); presetMenu.setBounds(row.dropdown); randomPreset.setBounds(row.shuffle);
+        presetPrevious.setBounds(row.previous); presetNext.setBounds(row.next); presetSave.setBounds(row.save);
+        presetName.getProperties().set("hero", ui::heroPresetPage(page));
+        presetName.getProperties().set("modHeading", page == modPage);
+        presetName.getProperties().set("libraryHeading", page == libraryPage);
+        presetName.getProperties().set("fontSize", ui::heroPresetPage(page) ? ui::heroNamePx
+                                                   : page == libraryPage ? ui::libraryTitlePx : ui::compactNamePx);
+        family.setBounds(440, 110, 151, 27);
+        favorite.setBounds(ui::favoriteBounds(page));
+        seatButton(abA, {619, 153, 44, 22}); seatButton(abB, {665, 153, 44, 22}); seatButton(abCopy, {711, 153, 56, 22});
         const std::array<int, 6> centres { 132, 287, 442, 599, 757, 928 };
         for (int i = 0; i < 6; ++i) macros[static_cast<size_t>(i)]->setBounds(centres[static_cast<size_t>(i)] - 74, 426, 148, 160);
         oneShot.setBounds(72, 613, 111, 35); loop.setBounds(184, 613, 88, 35); sync.setBounds(306, 614, 82, 36);
         glide.setBounds(460, 616, 73, 31); preview.setBounds(576, 615, 98, 34); output.setBounds(776, 616, 67, 31);
-        gesture.setBounds(page == 1 ? juce::Rectangle<int>(103, 177, 667, 132) : juce::Rectangle<int>(103, 178, 667, 155));
+        gesture.setBounds(page == 1 ? juce::Rectangle<int>(103, 179, 667, 130) : juce::Rectangle<int>(103, 178, 667, 155));
         selectedPoint.setBounds(102, 331, 110, 27); pose.setBounds(222, 331, 94, 27);
         bodyTime.setBounds(326, 331, 123, 27); curve.setBounds(460, 331, 114, 27);
         snap.setBounds(584, 329, 83, 31); resetShape.setBounds(674, 329, 95, 31);
-        motionLock.setBounds(638, 119, 130, 30);
-        search.setBounds(104, 141, 316, 29);
-        viewSounds.setBounds(424, 143, 64, 25); viewBounces.setBounds(490, 143, 66, 25);
+        motionLock.setBounds(ui::shapeLockBounds());
+        search.setBounds(104, 151, 316, 27);
+        seatButton(viewSounds, {424, 152, 64, 25}); seatButton(viewBounces, {490, 152, 66, 25});
         save.setBounds(431, 341, 122, 27); load.setBounds(254, 341, 80, 27);
-        for (int i = 0; i < 3; ++i) libraryFilters[static_cast<size_t>(i)].setBounds(102, 178 + i * 26, 134, 25);
-        folderList.setBounds(102, 273, 134, 90);
-        library.setBounds(253, 187, 300, 150);
+        for (int i = 0; i < 3; ++i) seatButton(libraryFilters[static_cast<size_t>(i)], {102, 182 + i * 29, 134, 25});
+        folderList.setBounds(102, 293, 134, 71);
+        library.setBounds(253, 201, 300, 136);
+        bounceViewport.setBounds(ui::bounceViewportBounds());
         for (int i = 0; i < static_cast<int>(tiles.size()); ++i)
-            tiles[static_cast<size_t>(i)].setBounds(253 + (i % 4) * 75, 187 + (i / 4) * 38, 74, 37);
-        bounce8.setBounds(585, 266, 32, 24); bounce16.setBounds(618, 266, 34, 24);
-        bounceNew.setBounds(655, 266, 57, 24); bounceMutate.setBounds(713, 266, 56, 24);
-        bounceGo.setBounds(584, 292, 100, 32); bounceFolderButton.setBounds(689, 295, 78, 26);
-        // MOD page: four columns of captioned controls across the whole screen.
-        const auto place = [](juce::Component& c, int column, int row) { c.setBounds(modColumnX(column), modRowY(row) + 14, modColumnWidth, 25); };
-        place(talkModeBox, 0, 0); place(talkRateBox, 0, 1); place(talkFeelBox, 0, 2); place(meterBarsToggle, 0, 3);
-        place(bendSlider, 1, 0); place(glideModeBox, 1, 1); place(dropSlider, 1, 2); place(dropTimeSlider, 1, 3);
-        place(shaperBox, 2, 0); place(squashSlider, 2, 1); place(widthSlider, 2, 2); place(subResetToggle, 2, 3);
-        place(onsetBox, 3, 0); place(consonantBox, 3, 1); place(consonantLevelSlider, 3, 2); place(releaseSlider, 3, 3);
-        subMode.setBounds(137, 372, 108, 23); lowCut.setBounds(257, 371, 145, 25);
-        lengthFeel.setBounds(486, 372, 135, 23);
+            tiles[static_cast<size_t>(i)].setBounds(ui::bounceTileBounds(i));
+        seatButton(bounce8, {585, 267, 32, 24}); seatButton(bounce16, {619, 267, 34, 24});
+        seatButton(bounceNew, {655, 267, 57, 24}); seatButton(bounceMutate, {714, 267, 55, 24});
+        bounceGo.setBounds(584, 295, 100, 32); seatButton(bounceFolderButton, {689, 298, 78, 26});
+        layoutModControls();
+        subMode.setBounds(151, 370, 96, 27); lowCut.setBounds(257, 370, 145, 27);
+        lengthFeel.setBounds(495, 370, 126, 27);
         if (infoButton) infoButton->setBounds(492, 668, 96, 38);
-        if (infoOverlay) infoOverlay->setBounds(shellX, shellY, shellWidth, shellHeight);
+
     }
 
     void showPage(int newPage)
     {
+        idle.userInput(vfd::ui::monotonicMs());
         page = newPage;
         for (int i = 0; i < 4; ++i) tabs[static_cast<size_t>(i)].setToggleState(i == page, juce::dontSendNotification);
         gesture.setVisible(page == playPage || page == shapePage); gesture.setEditing(page == shapePage);
         favorite.setVisible(page != modPage);
-        randomPreset.setVisible(page != modPage);
+        randomPreset.setVisible(true);
         family.setVisible(page == playPage || page == libraryPage);
         for (auto* c : std::array<juce::Component*, 7> { &selectedPoint, &pose, &bodyTime, &curve, &snap, &resetShape, &motionLock }) c->setVisible(page == shapePage);
-        for (auto* c : modControls) c->setVisible(page == modPage);
+        updateModControls();
         for (auto* c : std::array<juce::Component*, 3> { &abA, &abB, &abCopy }) c->setVisible(page == playPage);
         const bool onLibrary = page == libraryPage;
         for (auto* c : std::array<juce::Component*, 13> { &search, &load, &save, &folderList, &viewSounds, &viewBounces, &bounce8,
@@ -1746,6 +1928,14 @@ public:
         if (onLibrary) refreshLibrary();
         if (page == shapePage) syncShapeInspector();
         resized(); repaint();
+    }
+
+    void drawCaptionLock(juce::Graphics& g, const juce::String& id, const juce::String& caption,
+                         float x, float y, float size, float height)
+    {
+        if (!callbacks.isParameterLocked || !callbacks.isParameterLocked(id)) return;
+        const auto width = juce::GlyphArrangement::getStringWidth(font(size, true), caption);
+        vfd::ui::drawPadlock(g, {x + width + 3, y + (height - 10) * .5f}, true, cyan);
     }
 
     void drawMeters(juce::Graphics& g)
@@ -1765,11 +1955,31 @@ public:
         }
     }
 
-    void toast(const juce::String& message) { status = message; statusUntil = juce::Time::getMillisecondCounterHiRes() + 2600; repaint(); }
-    void timerCallback() override { updateValues(); }
+    void toast(const juce::String& message) { status = message; statusUntil = juce::Time::getMillisecondCounterHiRes() + 2600;
+        idle.userInput(vfd::ui::monotonicMs()); repaint(96, 108, 681, 295); }
+    void mouseDown(const juce::MouseEvent&) override { idle.userInput(vfd::ui::monotonicMs()); }
+    void mouseDrag(const juce::MouseEvent&) override { idle.userInput(vfd::ui::monotonicMs()); }
+    void timerCallback() override {
+        const int interval = idle.pollIntervalMs(isShowing());
+        if (getTimerInterval() != interval) startTimer(interval);
+        updateValues();
+    }
     void updateValues()
     {
+        const auto oldL = meterL, oldR = meterR, oldPhase = gesture.phase;
+        const bool oldMidi = midiLit;
+        bool parametersChanged = displayedParameters.size() != static_cast<size_t>(state.processor.getParameters().size());
+        displayedParameters.resize(static_cast<size_t>(state.processor.getParameters().size()), -1);
+        for (int i = 0; i < state.processor.getParameters().size(); ++i) {
+            const auto value = state.processor.getParameters()[i]->getValue();
+            auto& previous = displayedParameters[static_cast<size_t>(i)];
+            if (value != previous) { parametersChanged = true; previous = value; }
+        }
         patchName = callbacks.currentPatchName ? callbacks.currentPatchName() : "Bubble Trouble";
+        edited = callbacks.isEdited && callbacks.isEdited();
+        presetName.getProperties().set("patchName", patchName);
+        presetName.getProperties().set("dirty", edited);
+        presetName.setButtonText(patchName + (edited ? " *" : ""));
         familyText = callbacks.familyName ? callbacks.familyName() : "Rubber";
         const bool nowLatest = ! callbacks.soundEngine || callbacks.soundEngine() >= 4;
         if (nowLatest != latestEngine || pose.getNumItems() == 0)
@@ -1807,14 +2017,14 @@ public:
         const bool originalSound = callbacks.soundEngine && callbacks.soundEngine() < 3;
         subMode.setEnabled(! originalSound);
         lowCut.setEnabled(! originalSound);
-        subMode.setTooltip(originalSound ? "Original sound preserved. Set SUB to zero to mute it, or choose Zoom > Use latest sound for new routing."
+        subMode.setTooltip(originalSound ? "Original sound preserved. Set SUB to zero to mute it, or choose SIZE > Use latest sound for new routing."
                                          : "Off mutes the sub. Direct bypasses distortion. Driven adds saturation.");
-        lowCut.setTooltip(originalSound ? "Original sound preserved. Zoom > Use latest sound enables the new body filter."
+        lowCut.setTooltip(originalSound ? "Original sound preserved. SIZE > Use latest sound enables the new body filter."
                                         : "Remove low frequencies from the vowel body to leave room for the clean sub.");
         // Hidden, not greyed out, where this window can't be closed from inside (most hosts' docked views).
         close.setVisible(callbacks.requestClose && (! callbacks.canClose || callbacks.canClose()));
         if (auto* editor = findParentComponentOfClass<YoiBoiEditor>())
-            zoom.setButtonText("ZOOM " + juce::String(juce::roundToInt(editor->getWidth() * 100.0 / shellWidth)) + "%");
+            zoom.setButtonText("SIZE " + juce::String(juce::roundToInt(editor->getWidth() * 100.0 / shellWidth)) + "%");
         updateExclusionIndicators(*this);
         oneShot.setToggleState(readActual(state, "loop", 0) < 0.5f, juce::dontSendNotification);
         loop.setToggleState(! oneShot.getToggleState(), juce::dontSendNotification);
@@ -1822,7 +2032,13 @@ public:
         for (int i = 0; i < 6; ++i)
         {
             const auto locked = callbacks.isLocked ? callbacks.isLocked(i) : fallbackLocks[static_cast<size_t>(i)];
-            macros[static_cast<size_t>(i)]->lock.setToggleState(locked, juce::dontSendNotification);
+            auto& macro = *macros[static_cast<size_t>(i)];
+            macro.lock.setToggleState(locked, juce::dontSendNotification);
+            const auto id = macro.slider.getProperties().getWithDefault("parameterId", juce::String()).toString();
+            const bool parameterLocked = callbacks.isParameterLocked && callbacks.isParameterLocked(id);
+            if (bool(macro.lock.getProperties().getWithDefault("parameterLocked", false)) != parameterLocked) {
+                macro.lock.getProperties().set("parameterLocked", parameterLocked); macro.lock.repaint();
+            }
             allLocked = allLocked && locked;
         }
         if (callbacks.isParameterLocked)
@@ -1834,9 +2050,10 @@ public:
                                    "pitch_env", "pitch_env_ms", "shaper", "squash" })
                 allLocked = allLocked && callbacks.isParameterLocked(id);
         }
-        newYoi.setEnabled(! allLocked && static_cast<bool>(callbacks.newYoi));
-        newYoi.setButtonText(allLocked ? "UNLOCK FIRST" : "NEW YOI");
-        mutate.setButtonText(allLocked ? "UNLOCK FIRST" : "MUTATE");
+        newYoi.setEnabled(static_cast<bool>(callbacks.newYoi));
+        newYoi.setButtonText("NEW YOI");
+        newYoi.setTooltip(allLocked ? vfd::ui::allLockedMessage : vfd::ui::words::generate);
+        mutate.setButtonText("MUTATE");
         const auto mouthLocked = callbacks.isLocked ? callbacks.isLocked(0) : fallbackLocks[0];
         const auto lengthLocked = callbacks.isLocked ? callbacks.isLocked(4) : fallbackLocks[4];
         motionLock.setEnabled(static_cast<bool>(callbacks.setLock));
@@ -1853,9 +2070,10 @@ public:
         const auto playing = callbacks.previewing && callbacks.previewing();
         preview.setButtonText(playing ? "STOP" : "PREVIEW");
         preview.setToggleState(playing, juce::dontSendNotification);
-        save.setEnabled(static_cast<bool>(callbacks.savePreset));
+        save.setEnabled(static_cast<bool>(callbacks.presetSaveBackend));
+        presetSave.setEnabled(static_cast<bool>(callbacks.presetSaveBackend));
         load.setEnabled(callbacks.loadPreset && library.getSelectedRow() >= 0 && library.getSelectedRow() < static_cast<int>(filtered.size()));
-        randomPreset.setEnabled(callbacks.loadPreset && ! filtered.empty());
+        randomPreset.setEnabled(static_cast<bool>(callbacks.loadPreset));
         family.setEnabled(static_cast<bool>(callbacks.setGenerationFamily));
         if (callbacks.generationFamily && ! family.isPopupActive())
         {
@@ -1864,13 +2082,44 @@ public:
                 if (family.getItemText(i).equalsIgnoreCase(name)) family.setSelectedItemIndex(i, juce::dontSendNotification);
         }
         midiLit = callbacks.midiActive && callbacks.midiActive();
-        meterL = callbacks.outputLevelLeft ? juce::jmax(callbacks.outputLevelLeft(), meterL * 0.84f) : 0;
-        meterR = callbacks.outputLevelRight ? juce::jmax(callbacks.outputLevelRight(), meterR * 0.84f) : meterL;
-        gesture.phase = callbacks.gesturePhase ? callbacks.gesturePhase() : -1;
+        meterL = ui::settledMeter(callbacks.outputLevelLeft ? callbacks.outputLevelLeft() : 0, meterL);
+        meterR = ui::settledMeter(callbacks.outputLevelRight ? callbacks.outputLevelRight() : 0, meterR);
+        const auto now = vfd::ui::monotonicMs();
+        const bool moving = callbacks.audioActivity ? idle.markersMoving(*callbacks.audioActivity, now) : midiLit || meterL >= .001f || meterR >= .001f;
+        bool waveChanged = false;
+        if (moving) {
+            const auto phase = callbacks.gesturePhase ? callbacks.gesturePhase() : -1;
+            if (phase >= 0) gesture.phase = phase;
+            if (callbacks.waveform) { const auto wave = callbacks.waveform(); waveChanged = wave != displayedWaveform; displayedWaveform = wave; }
+        }
         if (juce::Time::getMillisecondCounterHiRes() > statusUntil)
             status = callbacks.statusText ? callbacks.statusText() : "LOCKS KEEP WHAT YOU LIKE";
         if (page == 1) syncShapeInspector();
-        gesture.repaint(); repaint();
+        const bool showingToast = statusUntil > juce::Time::getMillisecondCounterHiRes();
+        const auto signature = patchName + "|" + familyText + "|" + status + "|" + juce::String(int(latestEngine))
+            + "|" + juce::String(int(subOutputActive)) + "|" + juce::String(int(allLocked)) + "|" + bounceStatusText;
+        if (parametersChanged || signature != displayedSignature || displayedToast != showingToast) {
+            repaint(96, 108, 681, 295);
+#if JUCE_UNIT_TESTS
+            getProperties().set("uiDisplayInvalidations", int(getProperties().getWithDefault("uiDisplayInvalidations", 0)) + 1);
+#endif
+        }
+#if JUCE_UNIT_TESTS
+        getProperties().set("uiMarkerPhase", gesture.phase);
+        getProperties().set("uiPollInterval", getTimerInterval());
+#endif
+        if (parametersChanged || oldPhase != gesture.phase) gesture.repaint();
+        if (waveChanged && page == playPage) repaint(103, 333, 667, 37);
+        if (oldL != meterL || oldR != meterR) repaint(850, 610, 160, 45);
+        if (oldMidi != midiLit) repaint(920, 43, 60, 55);
+        displayedSignature = signature; displayedToast = showingToast;
+        if (parametersChanged || signature != lastPresetSignature) {
+            juce::String folder;
+            if (callbacks.listPresets) for (const auto& item : callbacks.listPresets()) if (item.current) { folder = item.folder; break; }
+            const auto tip = vfd::ui::presetTooltip(patchName, folder);
+            presetName.setTooltip(tip); presetMenu.setTooltip(tip);
+            lastPresetSignature = signature;
+        }
     }
     juce::String poseId() const { return gesture.pointId(gesture.selected); }
     static juce::String vowelLabel(int vowel)
@@ -1878,10 +2127,53 @@ public:
         const std::array<const char*, 9> names { "EE", "EH", "AH", "OH", "OO", "IH", "UH", "AE", "ER" };
         return names[static_cast<size_t>(juce::jlimit(0, 8, vowel))];
     }
-    // The MOD screen spans x 103..770: four columns 158 wide, 12 apart, and four rows.
+    // MOD: four columns, three caption/control rows; mode-only fields are absent.
     static constexpr int modColumns = 4, modColumnWidth = 158;
     static int modColumnX(int column) { return 103 + column * (modColumnWidth + 12); }
-    static int modRowY(int row) { return 168 + row * 45; }
+    static int modRowY(int row) { return 207 + row * 52; }
+    struct ModField { juce::Component* control; juce::String caption; };
+    std::vector<ModField> modFields;
+    void layoutModControls()
+    {
+        modFields.clear();
+        const auto visible = ui::modVisibility(juce::roundToInt(readActual(state, "talk_mode", 0)),
+            readActual(state, "sync", 1) >= .5f, juce::roundToInt(readActual(state, "length_division", 0)),
+            readActual(state, "pitch_env", 0), juce::roundToInt(readActual(state, "consonant", 0)));
+        for (auto* c : modControls) c->getProperties().set("captionLock", true);
+        meterBarsToggle.getProperties().set("captionLock", false);
+        subResetToggle.getProperties().set("captionLock", false);
+        const auto place = [&](juce::Component& c, const juce::String& label, int column, int row, int half = -1) {
+            int x = modColumnX(column), width = modColumnWidth;
+            if (half >= 0) { width = 75; x += half * 83; }
+            c.setBounds(x, modRowY(row), width, 27); c.setVisible(page == modPage && latestEngine);
+            modFields.push_back({&c, label});
+        };
+        place(talkModeBox, "MOTION", 0, 0);
+        if (visible.syncedTalk) { place(talkRateBox, "RATE", 0, 1); place(talkFeelBox, "FEEL", 0, 2); }
+        meterBarsToggle.setBounds(modColumnX(0) + 42, 155, 116, 27);
+        meterBarsToggle.setVisible(page == modPage && latestEngine && visible.meterBars);
+        place(bendSlider, "BEND", 1, 0); place(glideModeBox, "GLIDE", 1, 1);
+        place(dropSlider, visible.pitchTime ? "PITCH" : "DROP / RISE", 1, 2, visible.pitchTime ? 0 : -1);
+        if (visible.pitchTime) {
+            place(dropTimeSlider, "TIME", 1, 2, 1);
+            dropSlider.setBounds(ui::modPitchBounds());
+            dropTimeSlider.setBounds(ui::modPitchTimeBounds());
+        }
+        place(shaperBox, "SHAPER", 2, 0); place(squashSlider, "SQUASH", 2, 1); place(widthSlider, "WIDTH", 2, 2);
+        subResetToggle.setBounds(modColumnX(2) + 42, 155, 116, 27); subResetToggle.setVisible(page == modPage && latestEngine);
+        place(onsetBox, "ONSET", 3, 0); place(consonantBox, visible.consonantLevel ? "BURST" : "CONSONANT", 3, 1, visible.consonantLevel ? 0 : -1);
+        if (visible.consonantLevel) {
+            place(consonantLevelSlider, "LEVEL", 3, 1, 1);
+            consonantBox.setBounds(ui::modBurstBounds());
+            consonantLevelSlider.setBounds(ui::modLevelBounds());
+        }
+        place(releaseSlider, "RELEASE", 3, 2);
+        for (auto* c : modControls) {
+            if (c == &meterBarsToggle || c == &subResetToggle) continue;
+            const bool placed = std::any_of(modFields.begin(), modFields.end(), [c](const ModField& field) { return field.control == c; });
+            if (!placed) c->setVisible(false);
+        }
+    }
     void updateModControls()
     {
         const juce::ScopedValueSetter<bool> updating(updatingInspector, true);
@@ -1894,10 +2186,7 @@ public:
         for (const auto& entry : modToggles)
             entry.button->setToggleState(readActual(state, entry.id, 0) >= 0.5f, juce::dontSendNotification);
         for (auto* control : modControls) control->setEnabled(latestEngine);
-        // The original engines keep their fixed timing and mono sub.
-        talkRateBox.setEnabled(latestEngine && readActual(state, "talk_mode", 0) > 0.5f && readActual(state, "talk_mode", 0) < 1.5f);
-        talkFeelBox.setEnabled(talkRateBox.isEnabled());
-        consonantLevelSlider.setEnabled(latestEngine && readActual(state, "consonant", 0) >= 0.5f);
+        layoutModControls();
     }
     void updateCompareAndBounce()
     {
@@ -1915,17 +2204,19 @@ public:
         bounceGo.setEnabled(static_cast<bool>(callbacks.startBounce) && ! info.running);
         bounceGo.setButtonText(info.running ? juce::String(info.done) + " / " + juce::String(info.total) : juce::String("BOUNCE"));
         bounceTotal = info.total;
+        bounceTileContent.setSize(291, juce::jmax(1, (juce::jlimit(0, int(tiles.size()), info.total) + 1) / 2) * ui::bounceTileHeight);
         bounceReady = 0;
         for (int i = 0; i < static_cast<int>(tiles.size()); ++i)
         {
             auto& tile = tiles[static_cast<size_t>(i)];
             const bool exists = i < info.total;
             const auto file = exists && i < static_cast<int>(info.files.size()) ? info.files[static_cast<size_t>(i)] : juce::File();
-            const bool ready = file != juce::File {} && file.existsAsFile();
+            const bool ready = file != juce::File {} && ((tile.file == file && tile.ready) || file.existsAsFile());
             const auto label = exists && i < static_cast<int>(info.names.size()) ? info.names[static_cast<size_t>(i)] : juce::String();
             if (tile.ready != ready || tile.label != label || tile.file != file || tile.pending != (exists && ! ready && info.running))
             {
                 tile.ready = ready; tile.label = label; tile.file = file; tile.pending = exists && ! ready && info.running;
+                tile.setTooltip(label + "\n" + file.getFullPathName() + "\nClick to load. Drag WAV to your DAW.");
                 tile.repaint();
             }
             bounceReady += ready ? 1 : 0;
@@ -1945,6 +2236,7 @@ public:
         const bool onLibrary = page == libraryPage;
         library.setVisible(onLibrary && ! showingBounces);
         load.setVisible(onLibrary && ! showingBounces);
+        bounceViewport.setVisible(onLibrary && showingBounces);
         for (auto& tile : tiles) tile.setVisible(onLibrary && showingBounces && tile.number <= bounceTotal);
     }
     void updateExclusionIndicators(juce::Component& component)
@@ -1957,7 +2249,12 @@ public:
             if (static_cast<bool>(component.getProperties().getWithDefault("randomExcluded", false)) != excluded)
             {
                 component.getProperties().set("randomExcluded", excluded);
+                if (dynamic_cast<juce::ComboBox*>(&component)) component.resized();
                 component.repaint();
+                if (bool(component.getProperties().getWithDefault("captionLock", false))) {
+                    if (&component == &glide || &component == &output) repaint(400, 610, 450, 45);
+                    else repaint(96, 108, 681, 295);
+                }
             }
         }
         for (auto* child : component.getChildren()) updateExclusionIndicators(*child);
@@ -1984,6 +2281,7 @@ public:
             if (p.folder.isNotEmpty() && p.folder != "Saved" && ! folderKeys.contains(p.folder))
                 folderKeys.add(p.folder);
         folderModel.labels.clear();
+        folderModel.tooltips.assign(folderKeys.begin(), folderKeys.end());
         for (const auto& key : folderKeys)
             folderModel.labels.push_back(key.startsWith("Saved/") ? "MY " + key.fromFirstOccurrenceOf("/", false, false).toUpperCase() : key.toUpperCase());
         if (activeFilter >= 3 + folderKeys.size()) activeFilter = 0;
@@ -2016,12 +2314,22 @@ public:
         const auto& p = filtered[static_cast<size_t>(row)];
         if (selected) { g.setColour(cyan.withAlpha(0.18f)); g.fillRoundedRectangle(0, 1, static_cast<float>(width), height - 2.0f, 5); }
         g.setColour(cream.withAlpha(0.08f)); g.drawHorizontalLine(height - 1, 0, static_cast<float>(width));
-        text(g, p.name, { 10, 0, width - 155, height }, 17, selected ? cyan : cream, selected);
-        if (p.favorite) { g.setColour(lime); g.fillEllipse(width - 143.0f, height * 0.5f - 3, 6, 6); }
+        g.setFont(font(17)); g.setColour(selected ? cyan : cream);
+        g.drawText(p.name, juce::Rectangle<int>(10, 0, 149, height), juce::Justification::centredLeft, true);
+        if (p.favorite) { g.setColour(lime); g.fillEllipse(160.0f, height * 0.5f - 2.5f, 5, 5); }
         const auto folderText = p.user ? (p.folder.contains("/") ? p.folder.fromFirstOccurrenceOf("/", false, false) : juce::String("SAVED")) : p.folder;
-        text(g, folderText.toUpperCase(), { width - 132, 0, 78, height }, 12, cream.withAlpha(0.82f), true);
-        text(g, p.family.toUpperCase(), { width - 53, 0, 52, height }, 9, cream.withAlpha(0.6f));
+        g.setFont(font(12)); g.setColour(cream.withAlpha(0.82f));
+        g.drawText(folderText.toUpperCase(), juce::Rectangle<int>(168, 0, 74, height), juce::Justification::centredLeft, true);
+        g.setFont(font(11)); g.setColour(cream.withAlpha(0.6f));
+        g.drawText(p.family.toUpperCase(), juce::Rectangle<int>(247, 0, juce::jmax(0, width - 248), height), juce::Justification::centredLeft, true);
     }
+    juce::String getTooltipForRow(int row) override
+    {
+        if (row < 0 || row >= static_cast<int>(filtered.size())) return {};
+        const auto& item = filtered[static_cast<size_t>(row)];
+        return vfd::ui::presetTooltip(item.name, item.folder) + "\n" + item.family;
+    }
+
     void listBoxItemDoubleClicked(int, const juce::MouseEvent&) override { loadSelected(); }
     void loadSelected()
     {
@@ -2032,41 +2340,71 @@ public:
             callbacks.loadPreset(item.id); toast("Loaded " + item.name); refreshLibrary();
         }
     }
-    // Picks from what the Library lists now (filter, folder and search apply), never the sound already
-    // loaded, then loads it exactly as selecting that row and pressing LOAD does.
+    std::vector<PresetItem> savedBank()
+    {
+        if (callbacks.rescanPresets) callbacks.rescanPresets();
+        auto bank = callbacks.listPresets ? callbacks.listPresets() : std::vector<PresetItem>();
+        bank.erase(std::remove_if(bank.begin(), bank.end(), [](const PresetItem& p) { return p.recent; }), bank.end());
+        return bank; // Existing processor order is factory then USER, including USER subfolders.
+    }
+    void loadBankItem(const PresetItem& item)
+    {
+        if (!callbacks.loadPreset) return;
+        callbacks.loadPreset(item.id); toast("Loaded " + item.name); refreshLibrary(); updateValues();
+        for (int i = 0; i < static_cast<int>(filtered.size()); ++i)
+            if (filtered[static_cast<size_t>(i)].id == item.id) library.selectRow(i);
+    }
     void loadRandomPreset()
     {
-        if (! callbacks.loadPreset) return;
-        refreshLibrary();
-        std::vector<int> candidates;
-        for (int row = 0; row < static_cast<int>(filtered.size()); ++row)
-            if (! filtered[static_cast<size_t>(row)].current) candidates.push_back(row);
-        if (candidates.empty())
-        {
-            toast(filtered.empty() ? "No sounds match this view" : "No other sounds in this view");
-            return;
-        }
-        library.selectRow(candidates[static_cast<size_t>(randomPicker.nextInt(static_cast<int>(candidates.size())))]);
-        loadSelected();
+        auto bank = savedBank();
+        bank.erase(std::remove_if(bank.begin(), bank.end(), [](const PresetItem& p) { return p.current; }), bank.end());
+        if (bank.empty()) { toast("No other saved presets"); return; }
+        loadBankItem(bank[static_cast<size_t>(randomPicker.nextInt(static_cast<int>(bank.size())))]);
     }
-    // The arrow keys (VfdHostKeys.h): the previous (-1) or next (+1) sound in what the Library shows (filter,
-    // folder and search: the set the random-preset die picks from), in list order and wrapping at the
-    // ends, on every page. A sound that isn't in that view (a New Yoi roll) steps to the first or the
-    // last. Loads exactly as selecting the row and pressing LOAD does: one Undo step, the same message.
     void stepPreset(int step)
     {
-        if (! callbacks.loadPreset || step == 0) return;
-        refreshLibrary();
-        const int count = static_cast<int>(filtered.size());
-        if (count == 0) { toast("No sounds match this view"); return; }
+        if (!callbacks.loadPreset || step == 0) return;
+        const auto bank = savedBank();
+        const int count = static_cast<int>(bank.size());
+        if (count == 0) { toast("No saved presets"); return; }
         int current = -1;
-        for (int row = 0; row < count && current < 0; ++row)
-            if (filtered[static_cast<size_t>(row)].current) current = row;
+        for (int i = 0; i < count; ++i) if (bank[static_cast<size_t>(i)].current) current = i;
         const int next = current < 0 ? (step > 0 ? 0 : count - 1) : ((current + step) % count + count) % count;
-        if (next == current) { toast("No other sounds in this view"); return; }
-        library.selectRow(next);
-        loadSelected();
-        updateValues(); // show the new name now, not on the next timer tick
+        if (next == current) { toast("No other saved presets"); return; }
+        loadBankItem(bank[static_cast<size_t>(next)]);
+    }
+    void showPresetMenu()
+    {
+        const auto bank = savedBank();
+        juce::PopupMenu menu; menu.setLookAndFeel(theme.get());
+        // Build the existing folder paths as stock native flyouts. No embedded menu panel.
+        const auto addTree = [&](auto&& self, juce::PopupMenu& parent, const juce::String& path, bool user) -> void {
+            juce::StringArray children;
+            for (int i = 0; i < static_cast<int>(bank.size()); ++i)
+            {
+                const auto& item = bank[static_cast<size_t>(i)]; if (item.user != user) continue;
+                auto folder = item.folder;
+                if (user) folder = folder == "Saved" ? juce::String() : folder.fromFirstOccurrenceOf("Saved/", false, false);
+                if (folder == path) parent.addItem(100 + i, item.name, true, item.current);
+                else if (path.isEmpty() || folder.startsWith(path + "/")) {
+                    const auto rest = path.isEmpty() ? folder : folder.substring(path.length() + 1);
+                    children.addIfNotAlreadyThere(rest.upToFirstOccurrenceOf("/", false, false));
+                }
+            }
+            for (const auto& child : children) { juce::PopupMenu sub; self(self, sub, path.isEmpty() ? child : path + "/" + child, user); parent.addSubMenu(child, sub); }
+        };
+        addTree(addTree, menu, {}, false);
+        juce::PopupMenu user; addTree(addTree, user, {}, true);
+        if (user.getNumItems() == 0) user.addItem("No saved presets yet", false, false, {});
+        menu.addSeparator(); menu.addSubMenu("USER", user);
+        menu.addSeparator(); menu.addItem(1, juce::String::fromUTF8("Save preset…"), static_cast<bool>(callbacks.presetSaveBackend));
+        menu.addItem(2, "Show presets folder", static_cast<bool>(callbacks.presetDirectory));
+        menu.showMenuAsync(vfd::ui::menuOptions(presetName), [safe = juce::Component::SafePointer<Impl>(this), keepLook = theme, bank](int result) {
+            if (!safe) return;
+            if (result == 1) safe->showSaveDialog();
+            else if (result == 2 && safe->callbacks.presetDirectory) vfd::ui::revealPresetFolder(safe->callbacks.presetDirectory());
+            else if (result >= 100 && result - 100 < static_cast<int>(bank.size())) safe->loadBankItem(bank[static_cast<size_t>(result - 100)]);
+        });
     }
     void releaseSearch()
     {
@@ -2077,42 +2415,44 @@ public:
     }
     void showSaveDialog()
     {
-        if (! callbacks.savePreset) return;
-        auto* dialog = new juce::AlertWindow("Save preset", "Name this YOI and choose a folder so you can find it again.", juce::MessageBoxIconType::NoIcon);
-        dialog->addTextEditor("name", patchName, "Name");
-        auto folderNames = callbacks.userPresetFolders ? callbacks.userPresetFolders() : juce::StringArray();
-        juce::StringArray choices { "Top level (SAVED)" };
-        choices.addArray(folderNames);
-        choices.add("New folder...");
-        dialog->addComboBox("folder", choices, "Folder");
-        if (activeFilter >= 3 && folderKeys[activeFilter - 3].startsWith("Saved/"))
-            if (auto* box = dialog->getComboBoxComponent("folder"))
-                box->setSelectedItemIndex(juce::jmax(0, choices.indexOf(folderKeys[activeFilter - 3].fromFirstOccurrenceOf("/", false, false))));
-        dialog->addTextEditor("newFolder", {}, "New folder name");
-        dialog->addButton("Save", 1, juce::KeyPress(juce::KeyPress::returnKey));
-        dialog->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
-        dialog->enterModalState(true, juce::ModalCallbackFunction::create([safe = juce::Component::SafePointer<Impl>(this), dialog](int result) {
-            if (safe != nullptr && result == 1)
-            {
-                auto name = dialog->getTextEditorContents("name").trim().substring(0, 64);
-                juce::String folder;
-                if (auto* box = dialog->getComboBoxComponent("folder"))
-                {
-                    const int index = box->getSelectedItemIndex();
-                    if (index == box->getNumItems() - 1) folder = dialog->getTextEditorContents("newFolder").trim();
-                    else if (index > 0) folder = box->getItemText(index);
+        if (!callbacks.presetSaveBackend) return;
+        if (saveWindow) {
+            if (auto* panel = dynamic_cast<vfd::ui::PresetSavePanel*>(saveWindow->getContentComponent())) panel->submit();
+            if (saveWindow) saveWindow->toFront(true);
+            return;
+        }
+        const juce::Component::SafePointer<Impl> safe(this);
+        const auto backendFor = [safe](const juce::String& folder) -> vfd::ui::SaveBackend {
+            return {
+                [safe, folder](const std::string& name) { return safe && safe->callbacks.presetSaveBackend
+                    && safe->callbacks.presetSaveBackend(folder).exists(name); },
+                [safe, folder](const std::string& name, bool replace) -> vfd::ui::WriteResult {
+                    if (!safe || !safe->callbacks.presetSaveBackend) return {false, "This device has closed."};
+                    return safe->callbacks.presetSaveBackend(folder).writeAndVerify(name, replace);
                 }
-                if (name.isNotEmpty() && safe->callbacks.savePreset)
-                {
-                    const bool saved = folder.isNotEmpty() && safe->callbacks.savePresetInFolder
-                                     ? safe->callbacks.savePresetInFolder(name, folder) : safe->callbacks.savePreset(name);
-                    safe->toast(saved ? juce::String("Preset saved")
-                                      : safe->callbacks.statusText ? safe->callbacks.statusText() : juce::String("Could not save preset"));
-                    safe->refreshLibrary();
-                }
-                else if (name.isEmpty()) safe->toast("Enter a preset name");
-            }
-        }), true);
+            };
+        };
+        juce::String folder;
+        if (activeFilter >= 3 && activeFilter - 3 < folderKeys.size() && folderKeys[activeFilter - 3].startsWith("Saved/"))
+            folder = folderKeys[activeFilter - 3].fromFirstOccurrenceOf("/", false, false);
+        auto panel = std::make_unique<vfd::ui::PresetSavePanel>(backendFor(folder), patchName, chakraFace());
+        auto* body = panel.get();
+        body->setFolderField(folder, backendFor);
+        body->folderEditor().setTextToShowWhenEmpty("Folder (blank = USER root)", cream);
+        body->nameEditor().setInputRestrictions(64);
+        body->folderEditor().setInputRestrictions(48);
+        juce::DialogWindow::LaunchOptions options;
+        options.dialogTitle = "Save YOI-BOI preset"; options.dialogBackgroundColour = ink;
+        options.useNativeTitleBar = true; options.resizable = false; options.escapeKeyTriggersCloseButton = true;
+        options.content.setOwned(panel.release()); saveWindow = options.launchAsync();
+        const auto window = saveWindow;
+        body->onCancel = [safe, window] { if (window) window->exitModalState(0); if (safe) safe->saveWindow = nullptr; };
+        body->onSaved = [safe, window](const juce::String&) {
+            if (window) window->exitModalState(1);
+            if (!safe) return;
+            safe->saveWindow = nullptr;
+            safe->toast("Preset saved"); safe->refreshLibrary(); safe->updateValues();
+        };
     }
 
     juce::AudioProcessorValueTreeState& state;
@@ -2120,9 +2460,10 @@ public:
     juce::Image shellArtwork, shellCache;
     std::unique_ptr<vfd::InfoButton> infoButton;
     std::unique_ptr<vfd::InfoOverlay> infoOverlay;
-    Theme theme;
+    std::shared_ptr<Theme> theme = std::make_shared<Theme>();
     std::array<juce::TextButton, 4> tabs;
     juce::TextButton newYoi, mutate, undo, redo, favorite, randomPreset, preview, zoom, close;
+    juce::TextButton presetName, presetMenu, presetPrevious, presetNext, presetSave;
     ParameterButton oneShot, loop, sync, lowCut;
     ParameterCombo subMode, lengthFeel;
     juce::ComboBox family;
@@ -2151,6 +2492,8 @@ public:
     juce::ListBox folderList;
     juce::StringArray folderKeys;
     juce::TextButton viewSounds, viewBounces, bounce8, bounce16, bounceNew, bounceMutate, bounceGo, bounceFolderButton;
+    juce::Component bounceTileContent;
+    juce::Viewport bounceViewport;
     std::array<BounceTile, 16> tiles;
     std::unique_ptr<juce::FileChooser> folderChooser;
     juce::File bounceFolder;
@@ -2160,13 +2503,20 @@ public:
     juce::TextEditor search;
     juce::ListBox library;
     juce::TextButton load, save;
-    juce::TooltipWindow tooltip;
+    vfd::ui::Tooltips tooltip;
+    vfd::ui::IdlePolicy idle;
+    juce::Component::SafePointer<juce::DialogWindow> saveWindow;
+    std::array<float, 128> displayedWaveform {};
+    std::vector<float> displayedParameters;
+    juce::String displayedSignature, lastPresetSignature;
+    bool displayedToast = false;
     std::vector<PresetItem> filtered;
     juce::Random randomPicker;
     std::array<bool, 6> fallbackLocks { false, false, false, false, true, true };
     juce::String patchName, familyText, status;
     double statusUntil = 0;
     float meterL = 0, meterR = 0;
+    bool edited = false;
     int page = 0, activeFilter = 0, lastFeel = -1;
     bool lengthAttached = false, lastSync = true, allLocked = false, updatingInspector = false, midiLit = false;
 };
@@ -2185,12 +2535,9 @@ YoiBoiEditor::YoiBoiEditor(juce::AudioProcessor& ownerProcessor, juce::AudioProc
     // Open at the saved size, or the largest size that fits this screen.
     int zoom = callbacks.editorZoom ? callbacks.editorZoom() : 100;
     if (zoom != 90 && zoom != 100 && zoom != 125 && zoom != 150) zoom = 100;
-    if (const auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
-        while (zoom > 90 && (shellHeight * zoom / 100 + 60 > display->userBounds.getHeight()
-                             || shellWidth * zoom / 100 > display->userBounds.getWidth()))
-            zoom = zoom == 100 ? 90 : zoom - 25;
     impl = std::make_unique<Impl>(state, std::move(callbacks));
     addAndMakeVisible(*impl);
+    addChildComponent(*impl->infoOverlay);
     setOpaque(false);
     setResizable(true, false);
     setResizeLimits(shellWidth * 9 / 10, shellHeight * 9 / 10, shellWidth * 3 / 2, shellHeight * 3 / 2);
@@ -2212,6 +2559,7 @@ void YoiBoiEditor::resized()
 {
     if (impl == nullptr) return;
     const auto scale = juce::jmin(getWidth() / static_cast<float>(shellWidth), getHeight() / static_cast<float>(shellHeight));
+    impl->infoOverlay->setEditorBounds(getLocalBounds(), {shellWidth, shellHeight}, scale);
     impl->setBounds(0, 0, designWidth, designHeight);
     impl->setTransform(juce::AffineTransform::scale(scale).translated((getWidth() - shellWidth * scale) * 0.5f - shellX * scale,
                                                                     (getHeight() - shellHeight * scale) * 0.5f - shellY * scale));

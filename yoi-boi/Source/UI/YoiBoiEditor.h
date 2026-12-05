@@ -6,6 +6,7 @@
 #include <functional>
 #include <memory>
 #include <vector>
+#include "VfdUiLogic.h"
 
 namespace vfd { class HostKeys; }
 
@@ -60,6 +61,10 @@ struct EditorCallbacks
     std::function<void()> rescanPresets; // re-read the shared preset folder
     std::function<void(const juce::String&)> loadPreset;
     std::function<bool(const juce::String&)> savePreset;
+    std::function<vfd::ui::SaveBackend(const juce::String&)> presetSaveBackend;
+    std::function<juce::File()> presetDirectory;
+    std::function<bool()> isEdited;
+    const vfd::ui::AudioActivity* audioActivity = nullptr; // nonserialized display telemetry
     std::function<juce::String()> generationFamily;
     std::function<void(const juce::String&)> setGenerationFamily;
     std::function<int()> editorZoom;            // saved device size in percent (90, 100, 125 or 150)

@@ -9,6 +9,7 @@
 #include "AutomationBridge.h"
 #include "PresetBank.h"
 #include "VfdHostProgram.h"
+#include "VfdUiLogic.h"
 #include <optional>
 
 namespace backScratch {
@@ -124,6 +125,8 @@ public:
     void selectBankPreset(int index);
     int selectedBankPreset() const noexcept { return bankSelection.load(); }
     juce::Result savePreset(const juce::File&);
+    // UI completion only, called after verified publication of unchanged preset bytes.
+    void presetSaved(const juce::String& name);
     juce::Result loadPreset(const juce::File&);
     juce::Result loadPresetXml(const juce::XmlElement&, const juce::String& fallbackName);
     std::unique_ptr<juce::XmlElement> presetXml(const juce::String& name) const;
@@ -157,6 +160,8 @@ public:
     bool isTransportPlaying() const noexcept { return playingDisplay.load() && audioRunning(); }
     double currentTempoBpm() const noexcept { return tempoDisplay.load(); }
     float outputPeak(int channel) const noexcept { return audioRunning() ? peaks[static_cast<size_t>(std::clamp(channel, 0, 1))].load() : 0.0f; }
+    float consumeOutputPeak(int channel) noexcept { return heldPeaks[static_cast<size_t>(std::clamp(channel, 0, 1))].consume(); }
+    const vfd::ui::AudioActivity& uiAudioActivity() const noexcept { return audioActivity; }
     void setHostParameter(const char* id, float actual);
     // Sample-accurate host automation for this instance (see AutomationBridge.h).
     backScratchBridge::Queue& automationQueue() noexcept { return automationEvents; }
@@ -263,6 +268,8 @@ private:
     std::atomic<bool> audibleEngaged { true }, audibleCycleActive { true };
     std::atomic<int> audibleSlot { 0 };
     std::array<std::atomic<float>, 2> peaks { 0.0f, 0.0f };
+    std::array<vfd::ui::PeakHold, 2> heldPeaks;
+    vfd::ui::AudioActivity audioActivity;
     // Wall-clock time of the last audio callback and that callback's length.
     std::atomic<juce::uint32> lastCallbackMs { 0 }, callbackSpanMs { 0 };
     std::atomic<int> historyModeSetting { 0 };

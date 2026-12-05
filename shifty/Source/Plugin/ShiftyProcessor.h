@@ -11,6 +11,7 @@
 #include "../Dsp/MouthEngine.h"
 #include "../Dsp/TalkEngine.h"
 #include "FactoryPresets.h"
+#include "VfdUiLogic.h"
 
 namespace shifty {
 
@@ -53,6 +54,8 @@ public:
     const juce::AudioProcessorValueTreeState& parameters() const noexcept { return state; }
     float inputPeak(int channel) const noexcept { return inputPeaks[(size_t) juce::jlimit(0, 1, channel)].load(); }
     float outputPeak(int channel) const noexcept { return outputPeaks[(size_t) juce::jlimit(0, 1, channel)].load(); }
+    float consumeOutputPeak(int channel) noexcept { return outputPeakHolds[(size_t) juce::jlimit(0, 1, channel)].consume(); }
+    const vfd::ui::AudioActivity& displayActivity() const noexcept { return audioActivity; }
     void copySpectrum(std::array<float, 64>& input, std::array<float, 64>& output) const noexcept;
     juce::String currentPresetName() const;
     void setPresetName(const juce::String& name);
@@ -67,7 +70,10 @@ public:
     static int latencyFor(EngineMode, bool lowLatency, double sampleRate) noexcept;
 
     // Presets
-    void saveUserPreset(const juce::String& name, const juce::String& folder = {});
+    juce::Result saveUserPreset(const juce::String& name, const juce::String& folder = {}, bool replace = false);
+    juce::File userPresetFile(const juce::String& name, const juce::String& folder = {}) const;
+    juce::MemoryBlock userPresetBytes(const juce::String& name, const juce::String& folder = {});
+    void completePresetSave(const juce::String& name, const juce::String& folder);
     bool loadUserPreset(const juce::File& file);
     juce::Array<juce::File> userPresetFiles() const;
     juce::StringArray userPresetFolders() const;
@@ -188,6 +194,8 @@ private:
 
     std::array<std::atomic<float>, 2> inputPeaks {{0.0f, 0.0f}};
     std::array<std::atomic<float>, 2> outputPeaks {{0.0f, 0.0f}};
+    std::array<vfd::ui::PeakHold, 2> outputPeakHolds;
+    vfd::ui::AudioActivity audioActivity;
     std::array<std::atomic<float>, 64> inputSpectrum {};
     std::array<std::atomic<float>, 64> outputSpectrum {};
     std::array<float, 1024> analyzerInput {};

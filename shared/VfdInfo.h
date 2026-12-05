@@ -4,6 +4,8 @@
 #include <array>
 #include "VfdUpdate.h"
 #include "VfdHostKeys.h"
+#include "VfdUiKit.h"
+#include "VfdInfoLayout.h"
 
 // Shared visual identity, credits and suite updates. These components never read or change audio state.
 namespace vfd {
@@ -28,7 +30,7 @@ inline Theme themeFor(const juce::String& name)
         return { c(0x09281d), c(0xd7ffee), c(0xc3ff62), c(0x42765b), c(0xb7d3c5),
                  c(0xf1ffe4), c(0x9bc5c3), c(0x245744), c(0x16533a) };
     return { c(0x18152e), c(0xf1edff), c(0x8ff1ff), c(0x4e496a), c(0xccc5df),
-             c(0xf9f2ff), c(0xb8accf), c(0x494064), c(0x403453) };
+             c(0xf9f2ff), c(0xb8accf), c(0x473e62), c(0x403453) };
 }
 
 inline juce::Font font(juce::Typeface::Ptr typeface, float height)
@@ -36,6 +38,32 @@ inline juce::Font font(juce::Typeface::Ptr typeface, float height)
     return juce::Font(typeface != nullptr ? juce::FontOptions(typeface).withHeight(height)
                                           : juce::FontOptions(height));
 }
+
+// For custom molded INFO seats: own this beside the button, call waiting() in paint.
+// Lifetime: adapter must be destroyed before its owner component.
+inline void paintInfoUpdateLight(juce::Graphics& g, juce::Point<float> centre, juce::Colour accent)
+{
+    g.setColour(accent); g.fillEllipse(juce::Rectangle<float>(4,4).withCentre(centre));
+}
+class InfoUpdateState final : private juce::ChangeListener, private juce::Timer {
+public:
+    explicit InfoUpdateState(juce::Component& owner) : component(owner) {
+        updates->addChangeListener(this); changeListenerCallback(nullptr); startTimer(1500);
+    }
+    ~InfoUpdateState() override { updates->removeChangeListener(this); }
+    bool waiting() const noexcept { return lit; }
+private:
+    void changeListenerCallback(juce::ChangeBroadcaster*) override {
+        const auto next=updates->hasUpdate(); if(next!=lit){lit=next;component.repaint();}
+    }
+    void timerCallback() override {
+        if(!component.isShowing() || component.getPeer()==nullptr)return;
+        stopTimer();updates->checkAutomatically();
+    }
+    juce::Component& component;
+    juce::SharedResourcePointer<update::Service> updates;
+    bool lit=false;
+};
 
 class InfoButton final : public juce::Button, private juce::ChangeListener, private juce::Timer {
 public:
@@ -55,54 +83,32 @@ public:
 
     ~InfoButton() override { updates->removeChangeListener(this); }
 
+    // A plug-in sets this to draw the key in the style of its own keys (cap, label, tracking), so INFO matches its
+    // neighbours. The shared behaviour, the page it opens and the update light stay the same. Unset = the plain cap.
+    std::function<void(juce::Graphics&, juce::Rectangle<float> bounds, bool over, bool down)> paintKey;
+
     void paintButton(juce::Graphics& g, bool over, bool down) override
     {
-        // A recessed socket, a dark travel gap, and a raised resin cap make the
-        // control read as part of the hardware even before hover feedback.
-        const auto scale = juce::jmin(getWidth() / 96.0f, getHeight() / 38.0f);
-        g.addTransform(juce::AffineTransform::scale(scale).translated(
-            (getWidth() - 96.0f * scale) * 0.5f, (getHeight() - 38.0f * scale) * 0.5f));
-        const juce::Rectangle<float> socket(1, 1, 94, 36);
-        g.setColour(juce::Colours::black.withAlpha(0.44f));
-        g.fillRoundedRectangle(socket.translated(0, 1), 11);
-        g.setGradientFill(juce::ColourGradient(theme.socket.darker(0.5f), 0, 1,
-                                              theme.socket.brighter(0.32f), 0, 37, false));
-        g.fillRoundedRectangle(socket, 10);
-        g.setColour(theme.accent.withAlpha(0.25f));
-        g.drawRoundedRectangle(socket.reduced(0.5f), 10, 0.8f);
-        g.setColour(juce::Colours::black.withAlpha(0.73f));
-        g.fillRoundedRectangle({ 5, 4, 86, 29 }, 8);
-        auto cap = juce::Rectangle<float>(7, down ? 7.0f : 5.0f, 82, 26);
-        if (!down) {
-            g.setColour(theme.keyBottom.darker(0.7f));
-            g.fillRoundedRectangle(cap.translated(0, 3), 7);
+        const auto bounds = getLocalBounds().toFloat();
+        if (paintKey)
+        {
+            paintKey(g, bounds, over, down);
+            if (updateWaiting) paintInfoUpdateLight(g, {bounds.getRight()-9,bounds.getY()+7},theme.accent);
+            return;
         }
-        const auto top = over ? theme.keyTop.brighter(0.12f) : theme.keyTop;
-        g.setGradientFill(juce::ColourGradient(top, 0, cap.getY(), theme.keyBottom,
-                                              0, cap.getBottom(), false));
-        g.fillRoundedRectangle(cap, 7);
-        g.setColour(juce::Colours::white.withAlpha(down ? 0.30f : 0.75f));
-        g.drawRoundedRectangle(cap.reduced(0.65f), 6.2f, 0.8f);
-        g.setColour(theme.accent.withAlpha(0.24f));
-        g.drawHorizontalLine(static_cast<int>(cap.getBottom() - 2), 15, 81);
-        g.setFont(font(face, 12.5f).withExtraKerningFactor(0.16f));
-        g.setColour(theme.keyInk);
-        g.drawText("INFO", cap.translated(0, -0.3f), juce::Justification::centred, false);
-        if (updateWaiting) {
-            // A newer suite is out: a small lit LED in the key's corner.
-            const juce::Point<float> led { cap.getRight() - 9.5f, cap.getY() + 7.5f };
-            g.setGradientFill(juce::ColourGradient(theme.accent.withAlpha(0.7f), led, theme.accent.withAlpha(0.0f),
-                                                   led.translated(8.0f, 0), true));
-            g.fillEllipse(juce::Rectangle<float>(16.0f, 16.0f).withCentre(led));
-            g.setColour(theme.accent.brighter(0.3f));
-            g.fillEllipse(juce::Rectangle<float>(6.0f, 6.0f).withCentre(led));
-            g.setColour(theme.keyInk.withAlpha(0.4f));
-            g.drawEllipse(juce::Rectangle<float>(6.0f, 6.0f).withCentre(led), 0.6f);
-        }
-        if (hasKeyboardFocus(true)) {
-            g.setColour(theme.accent);
-            g.drawRoundedRectangle(socket.reduced(0.5f), 10, 1.5f);
-        }
+        const auto cap = bounds.reduced(3.0f, 2.0f);
+        g.setColour(theme.socket.darker(0.4f));
+        g.fillRoundedRectangle(bounds.reduced(1), 5);
+        g.setGradientFill(juce::ColourGradient(juce::Colour(0xfffff5e8), cap.getTopLeft(),
+                                              juce::Colour(0xffd2c5ad), cap.getBottomLeft(), false));
+        g.fillRoundedRectangle(cap, 4);
+        if (over) { g.setColour(juce::Colours::white.withAlpha(0.10f)); g.fillRoundedRectangle(cap,4); }
+        ui::paintHeld(g, cap, down, 4);
+        g.setColour(juce::Colour(0xff403447));
+        const auto scale = juce::jmax(0.9f, getHeight() / 27.0f);
+        g.setFont(ui::textFont(face, 11, 11, scale));
+        g.drawText("INFO", cap.reduced(9, 0), juce::Justification::centred, false);
+        if (updateWaiting) paintInfoUpdateLight(g, {cap.getRight()-6,cap.getY()+5},theme.accent);
     }
 
     bool showsUpdate() const noexcept { return updateWaiting; }
@@ -195,7 +201,7 @@ class InfoOverlay final : public juce::Component {
     };
 
     /** Suite version and updates, at the foot of the page. */
-    class UpdateRow final : public juce::Component, private juce::ChangeListener {
+    class UpdateRow final : public juce::Component, public juce::SettableTooltipClient, private juce::ChangeListener {
         class ActionButton final : public juce::Button {
         public:
             ActionButton(Theme colours, juce::Typeface::Ptr typeface)
@@ -305,7 +311,11 @@ class InfoOverlay final : public juce::Component {
                 status.message = "Updates come from the suite's GitHub releases page.";
             action.setButtonText(label);
             action.setTitle(label);
-            action.setTooltip(status.stage == Stage::available ? status.message
+            setTooltip(status.message);
+            action.setEnabled(status.stage != Stage::checking && status.stage != Stage::downloading && status.stage != Stage::verifying);
+            action.setDescription(status.message);
+            action.setMouseCursor(action.isEnabled()?juce::MouseCursor::PointingHandCursor:juce::MouseCursor::NormalCursor);
+            action.setTooltip(status.stage == Stage::failed || status.stage == Stage::available ? status.message
                               : status.stage == Stage::opened ? juce::String("Show the downloaded installer")
                               : juce::String("Updates come from github.com/") + update::repository);
             action.primary = status.stage == Stage::available;
@@ -429,7 +439,11 @@ public:
         HostKeys::allowFocus(*this);
         setFocusContainerType(juce::Component::FocusContainerType::keyboardFocusContainer);
         setInterceptsMouseClicks(true, true);
-        addAndMakeVisible(panel);
+        viewport.setViewedComponent(&panel, false);
+        viewport.setScrollBarsShown(true, false);
+        viewport.setWantsKeyboardFocus(false);
+        viewport.setName("INFO scroll viewport");
+        addAndMakeVisible(viewport);
         setVisible(false);
     }
 
@@ -458,15 +472,33 @@ public:
             giveAwayKeyboardFocus();
     }
 
+    // Call from the editor's resize path, outside its artwork transform. The optional zoom is for editors
+    // that fit both axes; otherwise the width ratio is the same zoom used by their own typography.
+    bool setEditorBounds(juce::Rectangle<int> bounds, juce::Point<int> baseSize, float zoom = 0.0f)
+    {
+        if (baseSize.x <= 28 || baseSize.y <= 28 || !std::isfinite(zoom) || zoom < 0) return false;
+        baseEditorSize = baseSize;
+        editorZoom = zoom;
+        if (getBounds() == bounds) resized();
+        else setBounds(bounds);
+        return true;
+    }
+
     void resized() override
     {
-        constexpr float width = 480, height = 708;
-        const auto scale = juce::jmin(1.0f, juce::jmin((getWidth() - 28.0f) / width, (getHeight() - 28.0f) / height));
-        panel.setBounds(0, 0, static_cast<int>(width), static_cast<int>(height));
-        // Whole-pixel offsets keep the page's text and hairlines crisp on 1x displays.
-        panel.setTransform(juce::AffineTransform::scale(juce::jmax(0.1f, scale))
-            .translated(std::round((getWidth() - width * scale) * 0.5f), std::round((getHeight() - height * scale) * 0.5f)));
+        const auto zoom = editorZoom > 0 ? editorZoom : getWidth() / static_cast<float>(baseEditorSize.x);
+        const auto layout = InfoLayout::forEditor(static_cast<float>(getWidth()), static_cast<float>(getHeight()),
+            static_cast<float>(baseEditorSize.x), static_cast<float>(baseEditorSize.y), zoom, viewport.getScrollBarThickness());
+        // Transform the viewport, not its viewed component: JUCE measures untransformed content to decide
+        // when to show scrollbars. A shorter host window scrolls the unchanged composition, without reflow.
+        viewport.setTransform({});
+        viewport.setBounds(0, 0, layout.viewportWidth, layout.viewportHeight);
+        panel.setTransform({});
+        panel.setSize(InfoLayout::cardWidth, InfoLayout::cardHeight);
+        viewport.setTransform(juce::AffineTransform::scale(layout.scale).translated(layout.x, layout.y));
     }
+
+    juce::Viewport& scrollViewport() noexcept { return viewport; }
 
     void paint(juce::Graphics& g) override { g.fillAll(juce::Colours::black.withAlpha(0.68f)); }
 
@@ -493,7 +525,11 @@ public:
     }
 
 private:
+    // Default for 550 x 736 editors; other editors supply their own 100% dimensions via setEditorBounds.
+    juce::Point<int> baseEditorSize { 550, 736 };
+    float editorZoom = 0.0f;
     Panel panel;
+    juce::Viewport viewport; // declared last so it releases its non-owned panel first
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(InfoOverlay)
 };
 

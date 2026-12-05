@@ -1,6 +1,8 @@
 #include "StutterProcessor.h"
 #include "MidiClip.h"
+#include "VfdPresetFiles.h"
 #include <algorithm>
+#include <bit>
 #include <cstdlib>
 #include <iterator>
 #include <vector>
@@ -82,6 +84,7 @@ StutterProcessor::StutterProcessor()
     for (int i = 0; i < (int) std::size (paramIds); ++i) p[i] = apvts.getRawParameterValue (paramIds[i]);
     // A fresh instance opens on the first factory groove; a host's saved state replaces it.
     loadFactory (0);
+    historyReady = true;
 }
 
 StutterProcessor::GrooveInfo StutterProcessor::getGrooveInfo() const
@@ -137,6 +140,7 @@ Pattern StutterProcessor::getPattern() const noexcept
 void StutterProcessor::setPattern (const Pattern& pattern)
 {
     const juce::ScopedLock lock (grooveMutex);
+    const PatternEdit edit (*this);
     for (int i = 0; i < numSteps; ++i) cells[(size_t) i].store (pack (pattern[(size_t) i]), std::memory_order_relaxed);
     patternVersion.fetch_add (1, std::memory_order_release);
     grooveRevision.fetch_add (1);
@@ -146,6 +150,7 @@ void StutterProcessor::setPattern (const Pattern& pattern)
 void StutterProcessor::setCell (int index, Cell cell)
 {
     const juce::ScopedLock lock (grooveMutex);
+    const PatternEdit edit (*this);
     if (index < 0 || index >= numSteps) return;
     auto pattern = getPattern();
     pattern[(size_t) index] = cell;
@@ -156,9 +161,97 @@ void StutterProcessor::setCell (int index, Cell cell)
 void StutterProcessor::nudge (int steps)
 {
     const juce::ScopedLock lock (grooveMutex);
+    const PatternEdit edit (*this);
     if (steps % numSteps == 0) return;
     groove.edited = true;
     setPattern (rotated (getPattern(), steps));
+}
+
+StutterProcessor::EditState StutterProcessor::editState() const
+{
+    EditState state { getPattern(), {}, groove, activeUserFile };
+    for (size_t i = 0; i < state.values.size(); ++i) state.values[i] = apvts.getParameter (paramIds[i])->getValue();
+    return state;
+}
+
+bool StutterProcessor::sameEdit (const EditState& a, const EditState& b)
+{
+    return a.pattern == b.pattern && a.values == b.values && a.identity.name == b.identity.name
+        && a.identity.family == b.identity.family && a.identity.presetIndex == b.identity.presetIndex && a.identity.seed == b.identity.seed
+        && a.identity.edited == b.identity.edited && a.identity.user == b.identity.user && a.userFile == b.userFile;
+}
+
+void StutterProcessor::beginPatternEdit()
+{
+    const juce::ScopedLock lock (grooveMutex);
+    if (historyReady && editDepth++ == 0) editStart = editState();
+}
+
+void StutterProcessor::endPatternEdit()
+{
+    const juce::ScopedLock lock (grooveMutex);
+    if (! historyReady || editDepth <= 0 || --editDepth != 0) return;
+    auto after = editState();
+    if (sameEdit (editStart, after)) return;
+    undoEdits.push_back ({ editStart, std::move (after) });
+    if (undoEdits.size() > 64) undoEdits.pop_front();
+    redoEdits.clear();
+}
+
+void StutterProcessor::restoreEdit (const EditState& state)
+{
+    const bool ready = historyReady;
+    historyReady = false;
+    for (size_t i = 0; i < state.values.size(); ++i) {
+        auto* parameter = apvts.getParameter (paramIds[i]);
+        if (std::bit_cast<std::uint32_t> (parameter->getValue()) != std::bit_cast<std::uint32_t> (state.values[i])) {
+            // A stored getValue() need not survive the logarithmic range's
+            // float round-trip. Find its adjacent input that returns that exact
+            // stored value, only for volatile undo/redo (never preset/state loads).
+            float value = state.values[i], candidate = value;
+            for (int attempt = 0; attempt < 8; ++attempt) {
+                const float returned = parameter->convertTo0to1 (parameter->convertFrom0to1 (candidate));
+                if (std::bit_cast<std::uint32_t> (returned) == std::bit_cast<std::uint32_t> (state.values[i])) {
+                    value = candidate;
+                    break;
+                }
+                candidate = std::nextafter (candidate, returned < state.values[i] ? 1.0f : 0.0f);
+            }
+            parameter->beginChangeGesture();
+            parameter->setValue (value);
+            parameter->sendValueChangedMessageToListeners (parameter->getValue());
+            parameter->endChangeGesture();
+        }
+    }
+    groove = state.identity;
+    activeUserFile = state.userFile;
+    setPattern (state.pattern);
+    historyReady = ready;
+}
+
+bool StutterProcessor::undoPattern()
+{
+    const juce::ScopedLock lock (grooveMutex);
+    if (editDepth != 0 || undoEdits.empty()) return false;
+    auto edit = std::move (undoEdits.back()); undoEdits.pop_back();
+    restoreEdit (edit.before); redoEdits.push_back (std::move (edit)); return true;
+}
+
+bool StutterProcessor::redoPattern()
+{
+    const juce::ScopedLock lock (grooveMutex);
+    if (editDepth != 0 || redoEdits.empty()) return false;
+    auto edit = std::move (redoEdits.back()); redoEdits.pop_back();
+    restoreEdit (edit.after); undoEdits.push_back (std::move (edit)); return true;
+}
+
+int StutterProcessor::undoCount() const { const juce::ScopedLock lock (grooveMutex); return (int) undoEdits.size(); }
+int StutterProcessor::redoCount() const { const juce::ScopedLock lock (grooveMutex); return (int) redoEdits.size(); }
+void StutterProcessor::markEdited()
+{
+    const juce::ScopedLock lock (grooveMutex);
+    if (groove.edited) return;
+    groove.edited = true; grooveRevision.fetch_add (1);
 }
 
 void StutterProcessor::setParamValue (const juce::String& id, float value)
@@ -180,6 +273,7 @@ void StutterProcessor::applyGroove (const Pattern& pattern, float swing, float l
 void StutterProcessor::loadFactory (int index)
 {
     const juce::ScopedLock lock (grooveMutex);
+    const PatternEdit edit (*this);
     const int i = ((index % numFactoryGrooves) + numFactoryGrooves) % numFactoryGrooves;
     const auto& f = factoryGroove (i);
     setParamValue ("rate", (float) f.rate);
@@ -193,6 +287,7 @@ void StutterProcessor::loadFactory (int index)
     setParamValue ("slapMix", f.mix * 100.0f);
     setParamValue ("slapGaps", f.gaps ? 1.0f : 0.0f);
     setParamValue ("slapWide", f.wide ? 1.0f : 0.0f);
+    activeUserFile = juce::File();
     groove = { f.name, f.family, i, 0, false, {} };
     applyGroove (parsePattern (f.cells, f.slap), f.swing, f.length);
     grooveRevision.fetch_add (1);
@@ -221,9 +316,17 @@ juce::File StutterProcessor::userGrooveRoot()
 
 juce::Array<juce::File> StutterProcessor::userGrooveFiles()
 {
-    auto files = userGrooveRoot().findChildFiles (juce::File::findFiles, false, juce::String ("*") + grooveExtension);
+    const auto root = userGrooveRoot();
+    auto files = root.findChildFiles (juce::File::findFiles, false, juce::String ("*") + grooveExtension);
+    for (const auto& folder : root.findChildFiles (juce::File::findDirectories, false))
+        if (! folder.isSymbolicLink()) files.addArray (folder.findChildFiles (juce::File::findFiles, false, juce::String ("*") + grooveExtension));
     struct ByName { static int compareElements (const juce::File& a, const juce::File& b)
-        { return a.getFileNameWithoutExtension().compareNatural (b.getFileNameWithoutExtension()); } };
+        {
+            const bool ar = a.getParentDirectory() == userGrooveRoot(), br = b.getParentDirectory() == userGrooveRoot();
+            if (ar != br) return ar ? -1 : 1; // preserve the loose-file ordering
+            const int folder = a.getParentDirectory().getFileName().compareNatural (b.getParentDirectory().getFileName());
+            return folder != 0 ? folder : a.getFileNameWithoutExtension().compareNatural (b.getFileNameWithoutExtension());
+        } };
     ByName order;
     files.sort (order);
     return files;
@@ -236,7 +339,7 @@ juce::String StutterProcessor::cleanGrooveName (const juce::String& typed)
     return name.substring (0, 48).trimEnd();
 }
 
-juce::Result StutterProcessor::saveUserGroove (const juce::String& typed)
+juce::Result StutterProcessor::saveUserGroove (const juce::String& typed, bool replace)
 {
     const juce::ScopedLock lock (grooveMutex);
     const auto clean = cleanGrooveName (typed);
@@ -245,8 +348,18 @@ juce::Result StutterProcessor::saveUserGroove (const juce::String& typed)
     if (const auto made = root.createDirectory(); made.failed()) return made;
     const bool updating = groove.presetIndex < 0 && groove.user.equalsIgnoreCase (clean);
     auto name = updating ? groove.user : clean; // an update keeps the file's name
-    for (int n = 2; ! updating && root.getChildFile (name + grooveExtension).exists(); ++n)
+    for (int n = 2; ! replace && userGrooveFileFor (name).exists(); ++n)
         name = clean + " " + juce::String (n);
+    const auto file = userGrooveFileFor (name);
+    const auto result = vfd::ui::writePresetVerified (file, userGrooveBytes(), replace);
+    if (! result.ok) return juce::Result::fail (juce::String::fromUTF8 (result.reason.c_str()));
+    didSaveUserGroove (name);
+    return juce::Result::ok();
+}
+
+juce::MemoryBlock StutterProcessor::userGrooveBytes() const
+{
+    const juce::ScopedLock lock (grooveMutex);
     const auto pattern = getPattern();
     juce::ValueTree t ("STUTTERGROOVE");
     t.setProperty ("schema", 1, nullptr);
@@ -259,21 +372,55 @@ juce::Result StutterProcessor::saveUserGroove (const juce::String& typed)
     t.setProperty ("length", p[lengthP]->load(), nullptr);
     for (const auto* id : userGrooveParameters)
         t.setProperty (id, apvts.getRawParameterValue (id)->load(), nullptr);
-    const auto file = root.getChildFile (name + grooveExtension);
-    const auto xml = t.createXml();
-    if (xml == nullptr || ! xml->writeTo (file)) return juce::Result::fail ("Couldn't write " + file.getFullPathName());
+    if (const auto xml = t.createXml()) {
+        juce::MemoryOutputStream bytes;
+        xml->writeTo (bytes);
+        return bytes.getMemoryBlock();
+    }
+    return {};
+}
+
+juce::String StutterProcessor::saveGrooveName (const juce::String& typed)
+{
+    auto clean = cleanGrooveName (typed);
+    if (typed.length() > 48) {
+        const int split = typed.lastIndexOfChar (' ');
+        const auto base = typed.substring (0,split), suffix = typed.substring (split+1);
+        if (base == cleanGrooveName (base) && suffix.isNotEmpty() && suffix.containsOnly ("0123456789")) clean = base + " " + suffix;
+    }
+    return clean;
+}
+
+juce::File StutterProcessor::userGrooveFileFor (const juce::String& typed) const
+{
+    const juce::ScopedLock lock (grooveMutex);
+    const auto clean = saveGrooveName (typed);
+    // Saving a loaded subfolder groove under its own name stays in that folder.
+    if (groove.user.equalsIgnoreCase (clean)) {
+        if (activeUserFile.existsAsFile()) return activeUserFile;
+        const int index = userGrooveIndex();
+        if (index >= 0) return userGrooveFiles()[index];
+    }
+    return userGrooveRoot().getChildFile (clean + grooveExtension);
+}
+
+void StutterProcessor::didSaveUserGroove (const juce::String& typed, const juce::File& verifiedFile)
+{
+    const juce::ScopedLock lock (grooveMutex);
+    activeUserFile = verifiedFile != juce::File() ? verifiedFile : userGrooveFileFor (typed);
+    const auto name = activeUserFile.getFileNameWithoutExtension();
     groove.name = name;
     groove.user = name;
     groove.presetIndex = -1;
     groove.edited = false;
     grooveRevision.fetch_add (1);
     updateHostDisplay (ChangeDetails().withProgramChanged (true).withNonParameterStateChanged (true));
-    return juce::Result::ok();
 }
 
 bool StutterProcessor::loadUserGroove (const juce::File& file)
 {
     const juce::ScopedLock lock (grooveMutex);
+    const PatternEdit edit (*this);
     const auto xml = juce::XmlDocument::parse (file);
     if (xml == nullptr || ! xml->hasTagName ("STUTTERGROOVE")) return false;
     const auto t = juce::ValueTree::fromXml (*xml);
@@ -283,6 +430,7 @@ bool StutterProcessor::loadUserGroove (const juce::File& file)
         if (t.hasProperty (id)) setParamValue (id, (float) (double) t[id]);
     if (! t.hasProperty ("timing")) setParamValue ("timing", 0.0f); // saved before 0.5.0: straight
     const auto name = file.getFileNameWithoutExtension();
+    activeUserFile = file;
     groove = { name, familyFromName (t["family"].toString().toStdString()), -1, 0, false, name };
     auto pattern = parsePattern (steps.toRawUTF8(), slapSends.toRawUTF8());
     applySendLevels (pattern, t["sendLevels"].toString().toStdString());
@@ -296,8 +444,17 @@ int StutterProcessor::userGrooveIndex() const
     const juce::ScopedLock lock (grooveMutex);
     if (groove.presetIndex >= 0 || groove.user.isEmpty()) return -1;
     const auto files = userGrooveFiles();
-    for (int i = 0; i < files.size(); ++i)
-        if (files[i].getFileNameWithoutExtension().equalsIgnoreCase (groove.user)) return i;
+    if (activeUserFile != juce::File())
+        for (int i = 0; i < files.size(); ++i) if (files[i] == activeUserFile) return i;
+    // Old states identify USER by leaf name. Preserve root-file priority, then
+    // recover a uniquely named groove that has since moved to a subfolder.
+    int candidate = -1;
+    for (int i = 0; i < files.size(); ++i) {
+        if (! files[i].getFileNameWithoutExtension().equalsIgnoreCase (groove.user)) continue;
+        if (files[i].getParentDirectory() == userGrooveRoot()) return i;
+        candidate = candidate == -1 ? i : -2;
+    }
+    if (candidate >= 0) return candidate;
     return -1;
 }
 
@@ -336,9 +493,11 @@ bool StutterProcessor::loadRandomGroove (juce::Random& random)
 void StutterProcessor::rollNewGroove()
 {
     const juce::ScopedLock lock (grooveMutex);
+    const PatternEdit edit (*this);
     const auto seed = (std::uint32_t) juce::Random::getSystemRandom().nextInt64();
     const auto current = getPattern();
     const auto g = generate (seed, rollFrom, &current);
+    activeUserFile = juce::File();
     groove = { juce::String (g.name), g.family, -1, seed % 100000u, false, {} };
     applyGroove (g.pattern, g.swing, g.length);
     grooveRevision.fetch_add (1);
@@ -480,6 +639,8 @@ void StutterProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     uiPosition.store (endPos < 0 ? endPos + numSteps : endPos, std::memory_order_relaxed);
     uiBpm.store (bpm, std::memory_order_relaxed);
     uiPlaying.store (playing, std::memory_order_relaxed);
+    audioActivity.observe (juce::jmax (peakL, peakR), playing, vfd::ui::monotonicMs());
+    peakLeft.push (peakL); peakRight.push (peakR);
     uiGate.store (gainSmooth, std::memory_order_relaxed);
     uiPeakLeft.store (juce::jmax (peakL, uiPeakLeft.load (std::memory_order_relaxed)), std::memory_order_relaxed);
     uiPeakRight.store (juce::jmax (peakR, uiPeakRight.load (std::memory_order_relaxed)), std::memory_order_relaxed);
@@ -533,6 +694,10 @@ void StutterProcessor::setStateInformation (const void* data, int size)
         timing.setProperty ("value", 0.0, nullptr);
         state.appendChild (timing, nullptr);
     }
+    const bool wasReady = historyReady;
+    historyReady = false;
+    undoEdits.clear(); redoEdits.clear(); editDepth = 0;
+    activeUserFile = juce::File();
     apvts.replaceState (state);
     if (g.isValid()) {
         auto pattern = parsePattern (g["cells"].toString().toRawUTF8(), g["slap"].toString().toRawUTF8());
@@ -552,6 +717,7 @@ void StutterProcessor::setStateInformation (const void* data, int size)
         editorScale = (float) g["editorScale"];
         editLayer = juce::jlimit (0, 1, (int) g["editLayer"]);
     }
+    historyReady = wasReady;
     grooveRevision.fetch_add (1);
     updateHostDisplay (ChangeDetails().withProgramChanged (true).withNonParameterStateChanged (true));
 }

@@ -125,9 +125,7 @@ inline void runPresetAutomationRegressionTests()
 
     const int programs = processor.getNumPrograms();
     const auto stepped = [&](int index, int direction) {
-        const int start = index >= legacyPresetStart() ? legacyPresetStart() : 0;
-        const int count = index >= legacyPresetStart() ? legacyPresetCount : legacyPresetStart();
-        return start + (index - start + direction + count) % count;
+        return (index + direction + programs) % programs;
     };
     for (int i = 0; i < programs; ++i) {
         const float automatedThrow = static_cast<float>(i % 50) * 1.91f;
@@ -156,12 +154,11 @@ inline void runPresetAutomationRegressionTests()
     juce::Button* dice = nullptr;
     for (auto* component : editor.getChildren())
         if (component->getName() == "Random preset") dice = dynamic_cast<juce::Button*>(component);
-    requireAutomation(dice != nullptr && dice->getTitle() == "Random preset" && dice->getTooltip().startsWith("Random preset")
+    requireAutomation(dice != nullptr && dice->getTitle() == "Random preset" && dice->getTooltip().startsWith("Load a different saved preset")
                       && ! dice->getWantsKeyboardFocus(), // suite host-keys rule: keys never take the keyboard
                       "random preset key missing, unnamed, or able to take the keyboard");
     for (const int bankStart : { 0, legacyPresetStart() }) {
-        const bool legacyBank = bankStart > 0;
-        const int bankSize = legacyBank ? legacyPresetCount : legacyPresetStart();
+        const int bankSize = programs;
         processor.loadFactoryPreset(bankStart);
         std::set<int> picked;
         for (int i = 0; i < 400; ++i) {
@@ -172,7 +169,7 @@ inline void runPresetAutomationRegressionTests()
             dice->onClick();
             const int after = processor.getCurrentProgram();
             requireAutomation(after != before, "random preset re-picked the room already loaded");
-            requireAutomation((after >= legacyPresetStart()) == legacyBank, "random preset left the bank the arrows browse");
+            requireAutomation(after >= 0 && after < programs, "shuffle left the full factory bank");
             verifyPresetNotification(after, automatedThrow, true);
             requireAutomation(presetMenu->getSelectedId() == after + 1 && processor.getUserPresetName().isEmpty(),
                               "random preset is not shown on the preset display");
@@ -180,7 +177,7 @@ inline void runPresetAutomationRegressionTests()
         }
         requireAutomation(static_cast<int>(picked.size()) > bankSize * 3 / 4, "random preset does not draw across the bank");
     }
-    std::cout << "PASS 800 random-preset picks load like the menu, keep THROW, never repeat the loaded room and stay in their bank\n";
+    std::cout << "PASS 800 random-preset picks load like the menu, keep THROW, never repeat the loaded room and span the complete bank\n";
 
     host.clear();
     processor.loadFactoryPreset(processor.getCurrentProgram());

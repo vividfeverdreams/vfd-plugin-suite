@@ -6,7 +6,7 @@ namespace {
 const juce::Colour pink(0xffff52be), pearl(0xffffedf8), hot(0xffffc4e9), unlit(0xff6d244c);
 constexpr float twoPi = juce::MathConstants<float>::twoPi;
 constexpr int segments = 40, rotorHeads = 3;
-constexpr double riseSeconds = .12, fallSeconds = .32, powerDownSeconds = .9, shockSeconds = .85;
+constexpr double riseSeconds = .12, fallSeconds = .20, powerDownSeconds = .25;
 constexpr float restingCharge = .2f;  // a stopped deck keeps a faint standby glow while HARVEST stays on
 
 float smooth(float x) noexcept { x = juce::jlimit(0.f, 1.f, x); return x * x * (3 - 2 * x); }
@@ -47,21 +47,13 @@ HarvestLights::HarvestLights() {
     for (int i = 0; i < 3; ++i) traces_.push_back({polyline(bus, (i - 1) * 3.6f), 0, .21f + .17f * float(i)});
     for (auto& trace : traces_) trace.length = trace.path.getLength();
 
-    // Soft additive-looking halo for packet heads, rendered once at 2x for Retina.
-    halo_ = juce::Image(juce::Image::ARGB, 64, 64, true);
-    juce::Graphics g(halo_);
-    juce::ColourGradient glow(pearl, 32, 32, pink.withAlpha(0.f), 32, 0, true);
-    glow.addColour(.10, pearl.withAlpha(.95f));
-    glow.addColour(.24, hot.withAlpha(.70f));
-    glow.addColour(.52, pink.withAlpha(.22f));
-    g.setGradientFill(glow);
-    g.fillEllipse(0, 0, 64, 64);
+
 }
 
 void HarvestLights::reset() noexcept {
     charge_ = fadeFrom_ = fadeTarget_ = speed_ = level_ = fill_ = 0;
-    fadeElapsed_ = rotor_ = flow_ = 0;
-    shockAge_ = igniteAge_ = 10;
+    fadeElapsed_ = rotor_ = 0;
+    igniteAge_ = 10;
     lastState_ = 0; lastGate_ = false;
 }
 
@@ -75,10 +67,11 @@ float HarvestLights::tapeRatio(int state, float progress) noexcept {
 void HarvestLights::advance(double seconds, const LightInputs& in) noexcept {
     seconds = juce::jlimit(0.0, .1, seconds);
     still_ = in.reducedMotion || in.bypassed || in.dimmed;
+    active_ = in.active;
     dim_ = in.dimmed; bypassed_ = in.bypassed;
 
     // A stop that has come to rest powers the board down softly instead of throwing a shockwave.
-    const bool resting = in.gate && in.state == 4;
+    const bool resting = in.gate && (in.state == 4 || !in.active);
     const float target = in.gate ? (resting ? restingCharge : 1.f) : 0.f;
     if (std::abs(target - fadeTarget_) > .01f) { fadeFrom_ = charge_; fadeTarget_ = target; fadeElapsed_ = 0; }
     const double duration = target > fadeFrom_ ? riseSeconds : resting ? powerDownSeconds : fallSeconds;
@@ -97,28 +90,25 @@ void HarvestLights::advance(double seconds, const LightInputs& in) noexcept {
     level_ = follow(level_, norm, seconds, norm > level_ ? .018 : .20);
 
     if (in.gate && !lastGate_) igniteAge_ = 0;
-    if (in.gate && lastState_ == 1 && in.state == 2) shockAge_ = 0;
     lastGate_ = in.gate; lastState_ = in.state;
 
-    if (!still_) {
+    if (!still_ && active_) {
         rotor_ = std::fmod(rotor_ + seconds * speed_ * twoPi * 1.15, double(twoPi));
         if (rotor_ < 0) rotor_ += twoPi;
-        flow_ += seconds * (.18 * (speed_ < 0 ? -1 : 1) + .72 * speed_);
-        flow_ -= std::floor(flow_);
-        shockAge_ += seconds;
-        igniteAge_ += seconds;
-    } else {
-        shockAge_ = igniteAge_ = 10;
     }
+    igniteAge_ = std::min(10.0, igniteAge_ + seconds);
+    if (std::abs(level_) < .0001f) level_ = 0;
     if (charge_ <= .0005f && !in.gate) { speed_ = 0; fill_ = 0; }
 }
 
 bool HarvestLights::needsFrames() const noexcept {
-    return !still_ && (charge_ > .0005f || std::abs(speed_) > .001f || shockAge_ < shockSeconds);
+    return (!still_ && active_ && charge_ > .0005f && std::abs(speed_) > .001f)
+        || fadeElapsed_ < (fadeTarget_ > fadeFrom_ ? riseSeconds : fadeTarget_ > 0 ? powerDownSeconds : fallSeconds)
+        || level_ > .0001f || (lastGate_ && igniteAge_ < .12);
 }
 
 float HarvestLights::intensity() const noexcept {
-    const float flash = still_ ? 0.f : float(std::exp(-igniteAge_ / .12) * .5 + std::exp(-shockAge_ / .16) * .8);
+    const float flash = still_ ? 0.f : (igniteAge_ < .12 ? float(std::exp(-igniteAge_ / .12) * .5) : 0.f);
     const float pump = still_ ? .9f : .78f + .42f * level_;
     const float scale = bypassed_ ? .18f : dim_ ? .12f : 1.f;
     return charge_ * pump * (1 + flash) * scale;
@@ -130,34 +120,9 @@ void HarvestLights::paintTrace(juce::Graphics& g, const Trace& trace, float lit)
     stroke(g, trace.path, hot.withAlpha(juce::jmin(1.f, .62f * lit)), 1.3f);
 }
 
-void HarvestLights::paintPackets(juce::Graphics& g, const Trace& trace, float lit) const {
-    constexpr int perTrace = 2, tail = 14;
-    for (int k = 0; k < perTrace; ++k) {
-        const float u = float(std::fmod(flow_ + trace.phase + k / double(perTrace), 1.0));
-        // Fade in leaving the source pad and out arriving at the far end, so packets never pop.
-        const float edge = smooth(u / .08f) * smooth((1 - u) / .10f);
-        const float alpha = juce::jmin(1.f, lit * edge);
-        if (alpha < .01f) continue;
-        // Trails stream behind the head in the direction of travel (towards the source while rewinding).
-        const float head = u * trace.length, step = 2.6f * (.55f + .45f * std::abs(speed_)) * (speed_ < 0 ? -1.f : 1.f);
-        for (int j = tail; j >= 1; --j) {
-            const float at = head - float(j) * step;
-            if (at < 0 || at > trace.length) continue;
-            const auto p = trace.path.getPointAlongPath(at);
-            const float fade = 1 - float(j) / float(tail + 1), r = .5f + 1.1f * fade;
-            g.setColour(hot.withAlpha(alpha * fade * fade * .85f));
-            g.fillEllipse(p.x - r, p.y - r, r * 2, r * 2);
-        }
-        const auto p = trace.path.getPointAlongPath(head);
-        g.setOpacity(alpha);
-        g.drawImage(halo_, {p.x - 11, p.y - 11, 22, 22});
-        g.setOpacity(1);
-    }
-}
-
 void HarvestLights::paintBoard(juce::Graphics& g) const {
     const float i = intensity();
-    if (i < .002f && shockAge_ >= shockSeconds) return;
+    if (i < .002f) return;
 
     // Light from the core diffusing through the translucent resin.
     {
@@ -170,18 +135,7 @@ void HarvestLights::paintBoard(juce::Graphics& g) const {
 
     const float traceLit = i * (.30f + .70f * fill_);
     for (const auto& trace : traces_) paintTrace(g, trace, traceLit);
-    if (!still_) for (const auto& trace : traces_) paintPackets(g, trace, i * (.45f + .55f * fill_));
 
-    // One shockwave when the tape lands at speed; it travels under the panels, which the caller clips out.
-    if (!still_ && shockAge_ < shockSeconds) {
-        const float a = float(shockAge_ / shockSeconds), eased = 1 - (1 - a) * (1 - a) * (1 - a);
-        const float fade = (1 - a) * (1 - a) * juce::jmax(charge_, .25f);
-        const auto ring = circle(lipRadius + 4 + 300 * eased);
-        const float width = 1 + 1.6f * (1 - a);
-        stroke(g, ring, pink.withAlpha(.16f * fade), 34 * width);
-        stroke(g, ring, pink.withAlpha(.42f * fade), 9 * width);
-        stroke(g, ring, pearl.withAlpha(.95f * fade), 2.2f * width);
-    }
 }
 
 void HarvestLights::paintRing(juce::Graphics& g, float progress) const {

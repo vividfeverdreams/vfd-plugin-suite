@@ -136,11 +136,33 @@ std::optional<Preset> read(const juce::File& file) {
 std::vector<Preset> userPresets(const juce::File& root) {
     std::vector<Preset> list;
     for(const auto& folder:userFolders(root)) {
-        juce::Array<juce::File> files=root.getChildFile(folder).findChildFiles(juce::File::findFiles,false,juce::String("*")+extension);
+        auto files=root.getChildFile(folder).findChildFiles(juce::File::findFiles,true,juce::String("*")+extension);
         files.sort();
-        for(const auto& f:files) if(auto p=read(f)) list.push_back(*p);
+        for(const auto& f:files) if(auto p=read(f)) {p->folder=f.getParentDirectory().getRelativePathFrom(root).replaceCharacter('\\','/');list.push_back(*p);}
     }
+    auto loose=root.findChildFiles(juce::File::findFiles,false,juce::String("*")+extension);loose.sort();
+    for(const auto& f:loose)if(auto p=read(f)){p->folder="Unfiled";list.push_back(*p);}
     return list;
+}
+juce::MemoryBlock serialize(const juce::String& actualName,const std::map<juce::String,float>& values) {
+    juce::XmlElement xml("ENERGY_HARVESTER_PRESET");
+    xml.setAttribute("version",1);xml.setAttribute("name",actualName);xml.setAttribute("plugin","ENERGY HARVESTER");
+    for(const auto& [id,value]:values){auto* child=xml.createNewChildElement("PARAM");child->setAttribute("id",id);child->setAttribute("value",double(value));}
+    juce::MemoryOutputStream bytes;xml.writeTo(bytes);return bytes.getMemoryBlock();
+}
+vfd::ui::SaveBackend saveBackend(const juce::File& root,const juce::String& folder,const std::map<juce::String,float>& values) {
+    const auto invalid=[&] {
+        if(folder.trim().isEmpty())return juce::String("Choose or type a folder name.");
+        if(juce::File::isAbsolutePath(folder)||folder.contains("..")||folder.containsAnyOf("/\\"))return juce::String("Use a folder name inside the user presets folder.");
+        if(cleanName(folder).isEmpty())return juce::String("Choose or type a folder name.");
+        return juce::String();
+    }();
+    if(invalid.isNotEmpty())return {[](const std::string&){return false;},[invalid](const std::string&,bool){return vfd::ui::WriteResult{false,invalid.toStdString()};}};
+    const auto directory=root.getChildFile(cleanName(folder));
+    if(directory.isSymbolicLink()&&!directory.getLinkedTarget().isAChildOf(root.getLinkedTarget()))
+        return {[](const std::string&){return false;},[](const std::string&,bool){return vfd::ui::WriteResult{false,"Choose a folder inside the user presets folder."};}};
+    return vfd::ui::presetFileBackend([directory](const juce::String& name){return directory.getChildFile(cleanName(name)+extension);},
+        [values](const juce::String& name){return cleanName(name).isEmpty()?juce::MemoryBlock():serialize(cleanName(name),values);});
 }
 juce::Result save(const juce::File& root,const juce::String& folder,const juce::String& name,const std::map<juce::String,float>& values,juce::File& written) {
     const auto folderName=cleanName(folder), presetName=cleanName(name);
@@ -148,13 +170,8 @@ juce::Result save(const juce::File& root,const juce::String& folder,const juce::
     if(presetName.isEmpty()) return juce::Result::fail("Type a preset name.");
     const auto directory=root.getChildFile(folderName);
     if(!directory.isDirectory()) if(auto created=directory.createDirectory(); created.failed()) return created;
-    juce::XmlElement xml("ENERGY_HARVESTER_PRESET");
-    // getNonexistentChildFile never returns an existing file, so user files are never replaced. The stored name is
-    // the file's, numbered when the name was taken, so the browser lists it under the name the strip shows.
     written=directory.getNonexistentChildFile(presetName,extension,true);
-    xml.setAttribute("version",1); xml.setAttribute("name",written.getFileNameWithoutExtension()); xml.setAttribute("plugin","ENERGY HARVESTER");
-    for(const auto& [id,value]:values) { auto* child=xml.createNewChildElement("PARAM"); child->setAttribute("id",id); child->setAttribute("value",double(value)); }
-    if(!xml.writeTo(written)) return juce::Result::fail("Could not write "+written.getFullPathName());
-    return juce::Result::ok();
+    const auto result=vfd::ui::writePresetVerified(written,serialize(written.getFileNameWithoutExtension(),values),false);
+    return result.ok?juce::Result::ok():juce::Result::fail(juce::String(result.reason));
 }
 }

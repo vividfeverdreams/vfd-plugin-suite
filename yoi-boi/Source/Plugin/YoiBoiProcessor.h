@@ -67,6 +67,9 @@ private:
     void endManualEdit();
     void loadPreset (const juce::String& id);
     bool savePreset (const juce::String& name, const juce::String& folder = {});
+    vfd::ui::SaveBackend presetSaveBackend (const juce::String& folder);
+    juce::File presetFileFor (const juce::String& name, const juce::String& folder) const;
+    vfd::ui::WriteResult writePreset (const juce::String& name, const juce::String& folder, bool replace);
     juce::StringArray userPresetFolders() const;
     void selectAbSlot (int slot);
     void copyAbSlot();
@@ -162,6 +165,7 @@ private:
     int waveformCountdown = 0, waveformStride = 128;
     // Peak-hold since the editor's last read: the audio thread raises these
     // with a CAS max and the editor takes them with exchange(0).
+    vfd::ui::AudioActivity audioActivity; // display only; never part of host/preset state
     std::atomic<float> meterLeft { 0.0f }, meterRight { 0.0f }, displayedGesturePhase { 0.0f };
     std::atomic<bool> midiIndicator { false }, previewIndicator { false }, externalNotesIndicator { false };
     std::atomic<int> previewCommand { 0 }; // 1 start, 2 stop

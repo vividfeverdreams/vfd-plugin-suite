@@ -67,7 +67,7 @@ inline void chooseMenuItem(BackScratchEditor& editor, BackScratchEditor::Control
     using namespace interactionTests;
     click(editor, control);
     auto* popup = juce::Component::getCurrentlyModalComponent();
-    check(popup != nullptr && editor.isParentOf(popup), "the dropdown opens as an actual menu inside the editor");
+    check(popup != nullptr && popup->getParentComponent() == nullptr, "the dropdown opens as a native free-floating menu");
     auto* item = dynamic_cast<juce::PopupMenu::CustomComponent*>(findNamed(*popup, title));
     check(item != nullptr, "the dropdown contains the named selectable tool or shape");
     // Exercise JUCE's real menu-selection and async completion path, including
@@ -93,8 +93,8 @@ inline void checkToolbarLayout(const BackScratchEditor& editor)
     for (size_t i = 0; i < tools.size(); ++i) {
         const auto bounds = BackScratchEditor::controlBounds(tools[i]);
         check(BackScratchEditor::designViewport().contains(bounds), "editing tools stay within the shell");
-        check(bounds.getY() >= 190 && bounds.getBottom() < 236,
-              "editing tools fit in the display header without moving the graph or preset browser");
+        check(bounds.getY() >= 195 && bounds.getBottom() <= 233,
+              "editing tools fit beside the category above the restored hero name");
         check(!bounds.intersects(BackScratchEditor::patternBounds()), "drawing cannot trigger a toolbar button");
         check(editor.getLocalBounds().toFloat().expanded(0.01f).contains(bounds.transformedBy(editor.designToEditor())),
               "editing hit regions scale with the device");

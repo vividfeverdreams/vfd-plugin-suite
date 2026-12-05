@@ -1,10 +1,12 @@
-# ENERGY HARVESTER 0.4.4
+# ENERGY HARVESTER 0.4.5
 
 A tape-gesture effect for bass music: tape starts, tape stops, turntable brakes, stop-and-restart stutters and rewinds. Each gesture can land exactly on the beat, and five screen effects can join it. Plasma-pink hardware interface, with a light show that follows the tape.
 
 Apple Silicon, macOS 12+, VST3 and Audio Unit (and VST3 on Windows, from the suite). Works on matching mono or stereo tracks. No MIDI is used. The only network access is the INFO page's suite update check (GitHub, at most once a day while the window is open; see the suite README).
 
-**New in 0.4.4:** plain arrow keys browse presets while other keys reach your host; drag-resized windows remember their nearest size; preset loads keep the project's Latest Sound choice; the stop-and-restart mode is labelled STOP > START throughout. The preset strip's die still loads a random preset.
+**New in 0.4.5:** readable screen preset row with shuffle; ENGINE / TONE settings pages inside the glass; quiet standby lights; verified preset saves that retain typing on errors. All existing states render identically.
+
+**New in 0.4.4:** plain arrow keys browse presets while other keys reach your host; drag-resized windows remember their nearest size; preset loads keep the project's Latest Sound choice; the stop-and-restart mode is labelled STOP > START throughout. The preset row's shuffle loads a different saved preset.
 
 ## Use
 

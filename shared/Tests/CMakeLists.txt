@@ -5,7 +5,7 @@
 cmake_minimum_required(VERSION 3.22)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "12.0" CACHE STRING "Minimum macOS version")
 set(CMAKE_OSX_ARCHITECTURES "arm64" CACHE STRING "Architecture")
-project(VfdSharedTests VERSION 1.0.0 LANGUAGES C CXX)
+project(VfdSharedTests VERSION 1.0.1 LANGUAGES C CXX)
 if(APPLE)
     enable_language(OBJCXX)
 endif()
@@ -21,3 +21,24 @@ target_compile_definitions(VfdUpdateTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_LOAD_C
     VFD_LOGO_FILE="${CMAKE_CURRENT_SOURCE_DIR}/../VfdLogo.svg")
 target_link_libraries(VfdUpdateTests PRIVATE juce::juce_gui_extra juce::juce_recommended_config_flags
     juce::juce_recommended_warning_flags)
+
+# These two targets never initialise GUI, create editors or open audio devices.
+add_executable(VfdUiLogicTests UiLogicTests.cpp)
+target_include_directories(VfdUiLogicTests PRIVATE ..)
+juce_add_console_app(VfdUiFileTests PRODUCT_NAME "VFD UI File Tests")
+target_sources(VfdUiFileTests PRIVATE UiFileTests.cpp)
+target_include_directories(VfdUiFileTests PRIVATE ..)
+target_compile_definitions(VfdUiFileTests PRIVATE JUCE_USE_CURL=0 VFD_SHARED_TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(VfdUiFileTests PRIVATE juce::juce_core juce::juce_recommended_config_flags)
+enable_testing()
+add_test(NAME VfdUiLogic COMMAND VfdUiLogicTests)
+add_test(NAME VfdUiFiles COMMAND VfdUiFileTests)
+
+# Font measurement only; never initialises GUI or creates a component/window/device.
+juce_add_console_app(VfdInfoTypeTests PRODUCT_NAME "VFD INFO Type Tests")
+target_sources(VfdInfoTypeTests PRIVATE InfoTypeTests.cpp)
+target_include_directories(VfdInfoTypeTests PRIVATE ..)
+target_compile_definitions(VfdInfoTypeTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+    VFD_FONT_FILE="${CMAKE_CURRENT_SOURCE_DIR}/../../energy-harvester/Assets/ChakraPetch-SemiBold.ttf")
+target_link_libraries(VfdInfoTypeTests PRIVATE juce::juce_gui_extra juce::juce_recommended_config_flags)
+add_test(NAME VfdInfoType COMMAND VfdInfoTypeTests)

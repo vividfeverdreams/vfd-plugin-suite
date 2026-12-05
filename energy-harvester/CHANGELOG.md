@@ -1,3 +1,12 @@
+# 0.4.5 — readable screens and calm tape lights (2026-11-17)
+
+- Preset row moves onto the glass with readable italic names, shuffle, larger targets and fixed-size native menus/tooltips.
+- ENGINE and TONE scroll within the screen; HARVEST remains visible. Filter and sound labels use plain suite wording.
+- Silence parks the rotor in standby; copper glow remains, with a 120 ms ignition and no travelling packets or landing wave.
+- Save retains name/folder on failure, verifies exact bytes, and asks before Replace or Save a copy. USER includes loose and nested files.
+- Relative drags support incremental 10× Shift fine adjustment, readout dragging and existing default resets. INFO stays outside device zoom.
+- No parameter, state schema, preset payload, DSP, identity, window aspect or size-choice changes.
+
 # 0.4.4 — host keys, window size and project sound
 
 - EH-F1: plain Left/Up and Right/Down keys use the title plate's previous/next preset path, including user presets and wrap-around. Controls cannot take keyboard focus; other keys and modified arrows reach the host. Typing a value keeps the keyboard until a click elsewhere. OUTPUT's Shift-drag fine adjustment is unchanged.

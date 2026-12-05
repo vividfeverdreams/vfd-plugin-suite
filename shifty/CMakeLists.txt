@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(Shifty VERSION 0.6.1 LANGUAGES C CXX)
+project(Shifty VERSION 0.6.2 LANGUAGES C CXX)
 
 if (APPLE)
     enable_language(OBJCXX)
@@ -103,6 +103,13 @@ elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 if (SHIFTY_BUILD_TESTS)
+    # Console processor/state runner. It never initialises a GUI or opens an audio device.
+    juce_add_console_app(ShiftyProcessorTests PRODUCT_NAME "SHIFTY Processor Tests")
+    target_sources(ShiftyProcessorTests PRIVATE Tests/ProcessorTests.cpp)
+    target_include_directories(ShiftyProcessorTests PRIVATE Source ../shared)
+    target_link_libraries(ShiftyProcessorTests PRIVATE Shifty ShiftyAssets juce::juce_audio_utils juce::juce_dsp)
+    target_compile_definitions(ShiftyProcessorTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+
     juce_add_console_app(ShiftyEditorSnapshot PRODUCT_NAME "SHIFTY Editor Snapshot")
     target_sources(ShiftyEditorSnapshot PRIVATE
         Tests/EditorSnapshot.cpp

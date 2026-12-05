@@ -9,6 +9,9 @@
 #include "Timing.h"
 #include "Presets.h"
 #include "BassLoop.h"
+#include "VfdUiKit.h"
+#include "VfdInfo.h"
+#include "UiTestModels.h"
 #include <cstdlib>
 #include <iomanip>
 #include <map>
@@ -20,24 +23,35 @@ static void check(bool ok,const char* message){if(!ok)throw std::runtime_error(m
 static void set(EnergyHarvesterProcessor& p,const char* id,float value){auto* v=p.apvts.getParameter(id);v->setValueNotifyingHost(v->convertTo0to1(value));}
 static juce::Component* named(juce::Component& p,const char* name){if(p.getName()==name)return &p;for(auto* c:p.getChildren())if(auto* f=named(*c,name))return f;return nullptr;}
 static juce::Image snapshot(juce::Component& e,const juce::File& file){auto image=e.createComponentSnapshot(e.getLocalBounds(),true);juce::FileOutputStream s(file);s.setPosition(0);s.truncate();check(s.openedOk()&&juce::PNGImageFormat().writeImageToStream(image,s),"native screenshot saved");return image;}
-// Shows every visible tooltip from the centre and corners of its control and counts the tips that would reach
-// outside the visible device (the canvas margins beyond the viewport are cut off by the window). `look` null
-// measures the editor's own placement; otherwise that look's placement, for comparison with stock JUCE.
-static std::pair<int,int> tooltipsOutsideView(juce::Component& editor,juce::LookAndFeel* look=nullptr){
-    juce::TooltipWindow* tips=nullptr;
-    std::function<void(juce::Component&)> find=[&](juce::Component& c){if(auto* t=dynamic_cast<juce::TooltipWindow*>(&c))tips=t;for(auto* child:c.getChildren())find(*child);};
-    find(editor);check(tips&&tips->getParentComponent(),"tooltip window found");
-    auto& canvas=*tips->getParentComponent();auto& placement=look!=nullptr?*look:tips->getLookAndFeel();
-    const juce::Rectangle<int> visible(21,7,518,691);int outside=0,shown=0;
+// A floating native TooltipWindow passes display userBounds to getTooltipBounds,
+// not the device viewport. Model that call directly, independent of frontmost
+// status or the real pointer. Probe each visible control and every screen corner.
+static std::pair<int,int> tooltipsOutsideView(juce::Component& editor,juce::Rectangle<int> available,juce::LookAndFeel* look=nullptr){
+    auto& placement=look!=nullptr?*look:dynamic_cast<EnergyHarvesterEditor&>(editor).menuLookForTesting();
+    const auto origin=available.getCentre()-editor.getLocalBounds().getCentre();int outside=0,shown=0;
     std::function<void(juce::Component&)> walk=[&](juce::Component& c){
         if(!c.isVisible())return;
         if(auto* client=dynamic_cast<juce::SettableTooltipClient*>(&c);client!=nullptr&&client->getTooltip().isNotEmpty()){
-            const auto area=canvas.getLocalArea(&c,c.getLocalBounds());
-            for(auto point:{area.getCentre(),area.getTopLeft(),area.getTopRight().translated(-1,0),area.getBottomLeft().translated(0,-1),area.getBottomRight().translated(-1,-1)}){
-                ++shown;if(!visible.contains(placement.getTooltipBounds(client->getTooltip(),point,canvas.getLocalBounds())))++outside;}
+            auto area=editor.getLocalArea(&c,c.getLocalBounds()).getIntersection(editor.getLocalBounds());
+            for(auto* parent=c.getParentComponent();parent&&parent!=&editor;parent=parent->getParentComponent())
+                area=area.getIntersection(editor.getLocalArea(parent,parent->getLocalBounds()));
+            if(!area.isEmpty()){
+                const auto text=client->getTooltip();
+                const auto reference=placement.getTooltipBounds(text,{0,0},{-10000,-10000,20000,20000});
+                for(const auto probeArea:{area.translated(origin.x,origin.y),available})
+                    for(const auto point:energy::test::tooltipProbePoints(probeArea)){
+                        ++shown;
+                        const auto bounds=placement.getTooltipBounds(text,point,available);
+                        if(!energy::test::tooltipPlacementReadable(bounds,reference,available)){
+                            ++outside;
+                            if(look==nullptr)std::cout<<"Tooltip failure: "<<c.getName()<<" screen "<<available.toString()
+                                <<" pointer "<<point.toString()<<" bounds "<<bounds.toString()<<" reference "<<reference.toString()<<'\n';
+                        }
+                    }
+            }
         }
         for(auto* child:c.getChildren())walk(*child);};
-    walk(canvas);return {outside,shown};
+    walk(editor);return {outside,shown};
 }
 static void process(EnergyHarvesterProcessor& p,int samples){juce::AudioBuffer<float> b(2,samples);b.clear();juce::MidiBuffer m;p.processBlock(b,m);}
 namespace {
@@ -141,7 +155,10 @@ static void renderPresets(const juce::File& folder,Verdicts& v){
                 if(writer)writer->writeFromAudioSampleBuffer(wav,0,wav.getNumSamples());}}
     }
 }
+#include "UiAudit.h"
+
 int main(int argc,char** argv){try{
+    if(argc>2&&juce::String(argv[1])=="--ui-audit")return runUiAudit(juce::File(juce::String::fromUTF8(argv[2])));
     // Tests never touch the real preset folder.
     const auto scratchPresets=juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("energy-harvester-test-presets-"+juce::String(juce::Time::getMillisecondCounter()));
     setenv("ENERGY_HARVESTER_PRESET_ROOT",scratchPresets.getFullPathName().toRawUTF8(),1);
@@ -316,7 +333,7 @@ int main(int argc,char** argv){try{
             auto* dice=dynamic_cast<juce::Button*>(named(editor,"RANDOM PRESET"));auto* nextKey=named(editor,"NEXT PRESET");auto* saveKey=named(editor,"SAVE PRESET");auto* field=named(editor,"PRESET");
             v.check(dice&&nextKey&&saveKey&&field&&dice->getTitle()=="RANDOM PRESET"&&dice->getTooltip().isNotEmpty()&&!dice->getWantsKeyboardFocus()
                 &&dice->getY()==nextKey->getY()&&dice->getHeight()==nextKey->getHeight()&&dice->getWidth()==nextKey->getWidth()&&field->getRight()<nextKey->getX()&&nextKey->getRight()<dice->getX()&&dice->getRight()<saveKey->getX(),
-                "the die is a non-focusable, titled key with a tooltip, sized like the arrows, between > and SAVE on the title plate");
+                "die is a non-focusable key after NEXT and before SAVE on the restored title plate");
             // Host-side view of each click: gestures (the host's undo) and a session change, as for any preset load.
             struct Counts{int begins=0,ends=0,values=0,sessions=0;};
             struct Events final:juce::AudioProcessorListener{Counts n;
@@ -343,7 +360,7 @@ int main(int argc,char** argv){try{
     }
     set(p,"harvest",0);set(p,"spinUpMs",800);set(p,"fxAmount",45);set(p,"outputDb",0);p.uiScale=100;p.reducedMotion=false;p.prepareToPlay(48000,128);process(p,128);
     if(argc>1){juce::File folder(juce::String::fromUTF8(argv[1]));folder.createDirectory();
-        EnergyHarvesterEditor editor(p);check(editor.getWidth()==518&&editor.getHeight()==691,"native portrait editor follows selected layout");
+        EnergyHarvesterEditor editor(p);editor.setVisible(true);check(editor.getWidth()==518&&editor.getHeight()==691,"native portrait editor follows selected layout");
         auto* button=dynamic_cast<juce::Button*>(named(editor,"HARVEST"));auto* time=dynamic_cast<juce::Slider*>(named(editor,"SPIN-UP TIME"));auto* fx=dynamic_cast<juce::Slider*>(named(editor,"FX AMOUNT"));
         check(button&&time&&fx,"one harvest button, five effect buttons and TIME/SYNC sliders");time->setValue(850,juce::sendNotificationSync);
         check(std::abs(p.apvts.getRawParameterValue("spinUpMs")->load()-850)<.01,"native time slider updates automation parameter");set(p,"spinUpMs",800);
@@ -379,20 +396,30 @@ int main(int argc,char** argv){try{
         stopKey->onClick();check(p.apvts.getRawParameterValue("mode")->load()==1,"MODE key selects Tape Stop");
         editor.previewTime(0);snapshot(editor,folder.getChildFile("ENERGY-HARVESTER-mode-page.png"));
         editor.showPageForTesting(2);check(named(editor,"Setup Screen")->isVisible()&&named(editor,"SPEED CURVE")&&named(editor,"START DEPTH")&&named(editor,"RESONANCE")&&named(editor,"FILTER START")&&named(editor,"MIX")
-            &&named(editor,"ENGINE TRUE TAPE")&&named(editor,"LANDING HOLD")&&named(editor,"SUBKEEP 90")&&named(editor,"GRIDLAND BAR")&&named(editor,"FILTERMODE LP 24")&&named(editor,"LATEST SOUND"),"setup screen carries every 0.4.0 control");
-        dynamic_cast<juce::Button*>(named(editor,"ENGINE TRUE TAPE"))->onClick();dynamic_cast<juce::Button*>(named(editor,"SUBKEEP 90"))->onClick();
+            &&named(editor,"ENGINE TRUE TAPE")&&named(editor,"LANDING HOLD")&&named(editor,"SUBKEEP 90 Hz")&&named(editor,"GRIDLAND BAR")&&named(editor,"FILTERMODE STEEP")&&named(editor,"LATEST SOUND"),"setup screen carries every 0.4.0 control");
+        dynamic_cast<juce::Button*>(named(editor,"ENGINE TRUE TAPE"))->onClick();editor.showPageForTesting(3);dynamic_cast<juce::Button*>(named(editor,"SUBKEEP 90 Hz"))->onClick();
         check(p.apvts.getRawParameterValue("engine")->load()==1&&p.apvts.getRawParameterValue("subKeep")->load()==2,"setup keys drive Engine and Sub Keep");
-        editor.previewTime(0);snapshot(editor,folder.getChildFile("ENERGY-HARVESTER-setup.png"));
+        editor.previewTime(0);snapshot(editor,folder.getChildFile("ENERGY-HARVESTER-tone.png"));editor.scrollSetupForTesting(true);snapshot(editor,folder.getChildFile("ENERGY-HARVESTER-tone-bottom.png"));editor.showPageForTesting(2);snapshot(editor,folder.getChildFile("ENERGY-HARVESTER-engine.png"));editor.scrollSetupForTesting(true);
         set(p,"latestSound",0);editor.previewTime(0);snapshot(editor,folder.getChildFile("ENERGY-HARVESTER-setup-legacy.png"));
         dynamic_cast<juce::Button*>(named(editor,"LATEST SOUND"))->onClick();
         check(p.apvts.getRawParameterValue("latestSound")->load()==1,"USE LATEST SOUND key upgrades the project");
-        // Tooltips stay inside the visible device on every page and on the INFO page (0.4.2).
+        // S-7: floating tips may leave the device but must remain entirely in the
+        // screen work area, with the full 360 px-wrap layout unchanged at edges.
         {juce::LookAndFeel_V4 stock;int stockOutside=0,ownOutside=0,total=0;
-         for(int page:{0,1,2,3}){editor.showPageForTesting(page==3?0:page);if(page==3)dynamic_cast<juce::Button*>(named(editor,"INFO"))->onClick();
-             const auto own=tooltipsOutsideView(editor);ownOutside+=own.first;total+=own.second;stockOutside+=tooltipsOutsideView(editor,&stock).first;
-             if(page==3)named(editor,"VFD Info Page")->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));}
-         std::cout<<"Tooltip placements: "<<total<<" checked; stock JUCE would cut off "<<stockOutside<<", ENERGY HARVESTER cuts off "<<ownOutside<<"\n";
-         check(total>100&&ownOutside==0,"every tooltip stays inside the visible device");}
+         std::vector<juce::Rectangle<int>> areas{{40,28,1024,720},{-1920,40,1920,1040},{120,-1080,1920,1040}};
+         if(const auto* display=juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())areas.push_back(display->userBounds.getLargestIntegerWithin());
+         for(const auto available:areas)for(int page:{0,1,2,3,4}){
+             editor.showPageForTesting(page==4?0:page);if(page==4)dynamic_cast<juce::Button*>(named(editor,"INFO"))->onClick();
+             for(int scroll=0;scroll<(page>=2?2:1);++scroll){
+                 if(page==2||page==3)editor.scrollSetupForTesting(scroll!=0);
+                 if(page==4)dynamic_cast<vfd::InfoOverlay*>(overlay)->scrollViewport().setViewPosition(0,scroll?10000:0);
+                 const auto own=tooltipsOutsideView(editor,available);ownOutside+=own.first;total+=own.second;
+                 stockOutside+=tooltipsOutsideView(editor,available,&stock).first;
+                 check(own.second>0,"tooltip traversal checks visible controls on each page and work area");
+             }
+             if(page==4)named(editor,"VFD Info Page")->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));}
+         std::cout<<"Tooltip placements: "<<total<<" checked; stock JUCE bounds failures "<<stockOutside<<", ENERGY HARVESTER bounds failures "<<ownOutside<<"\n";
+         check(total>100&&ownOutside==0,"floating native tooltip placement stays readable in the available area");}
         set(p,"latestSound",0);editor.showPageForTesting(0);editor.previewTime(0);snapshot(editor,folder.getChildFile("ENERGY-HARVESTER-legacy.png"));set(p,"latestSound",1);
         set(p,"engine",0);set(p,"subKeep",0);
         for(auto [modeIndex,file]:std::vector<std::pair<int,const char*>>{{1,"ENERGY-HARVESTER-stop-spinning.png"},{4,"ENERGY-HARVESTER-rewinding.png"},{2,"ENERGY-HARVESTER-braking.png"}}){
@@ -401,13 +428,13 @@ int main(int argc,char** argv){try{
         editor.previewTime(1.5);snapshot(editor,folder.getChildFile("ENERGY-HARVESTER-stopped.png"));set(p,"harvest",0);process(p,4800);
         for(const auto& preset:energy::presets::factory())if(preset.name=="Harvest Riser"){p.applyPreset(preset.values,preset.folder,preset.name);}
         editor.showPageForTesting(0);editor.previewTime(0);snapshot(editor,folder.getChildFile("ENERGY-HARVESTER-preset.png"));
-        check(dynamic_cast<juce::Button*>(named(editor,"PRESET"))!=nullptr,"preset strip on the title plate");
+        check(dynamic_cast<juce::Button*>(named(editor,"PRESET"))!=nullptr,"preset row on the title plate");
         // The die (0.4.3): a pick on the full device, then the title plate at 2x at rest, under the pointer and pressed.
         if(auto* dice=dynamic_cast<juce::Button*>(named(editor,"RANDOM PRESET"))){dice->onClick();editor.previewTime(0);snapshot(editor,folder.getChildFile("ENERGY-HARVESTER-random-preset.png"));
             for(const auto& preset:energy::presets::factory())if(preset.name=="Harvest Riser")p.applyPreset(preset.values,preset.folder,preset.name);
             editor.previewTime(0);
             for(auto [state,file]:std::vector<std::pair<juce::Button::ButtonState,const char*>>{{juce::Button::buttonNormal,"plate-2x.png"},{juce::Button::buttonOver,"plate-2x-die-hover.png"},{juce::Button::buttonDown,"plate-2x-die-pressed.png"}}){
-                dice->setState(state);auto image=editor.createComponentSnapshot({87,18,359,51},true,2.f);juce::FileOutputStream s(folder.getChildFile(juce::String("ENERGY-HARVESTER-")+file));s.setPosition(0);s.truncate();
+                dice->setState(state);auto image=editor.createComponentSnapshot({96,45,344,36},true,2.f);juce::FileOutputStream s(folder.getChildFile(juce::String("ENERGY-HARVESTER-")+file));s.setPosition(0);s.truncate();
                 check(s.openedOk()&&juce::PNGImageFormat().writeImageToStream(image,s),"title plate close-up saved");}
             dice->setState(juce::Button::buttonNormal);}
         editor.setSize(777,1036);snapshot(editor,folder.getChildFile("ENERGY-HARVESTER-150.png"));

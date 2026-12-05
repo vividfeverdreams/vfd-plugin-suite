@@ -2,6 +2,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "ReverbEngine.h"
 #include "VfdHostProgram.h"
+#include "VfdUiLogic.h"
 #include <array>
 #include <atomic>
 
@@ -48,6 +49,10 @@ public:
     static void setUserPresetRootForTesting(const juce::File& root);
     juce::File saveUserPreset(const juce::String& folder, const juce::String& name);
     bool loadUserPreset(const juce::File& file);
+    // Verified UI save uses the existing resolver/schema, committing identity only after readback.
+    static juce::File userPresetFile(const juce::String& folder, const juce::String& name);
+    juce::MemoryBlock userPresetBytes(const juce::String& name) const;
+    void userPresetSaved(const juce::String& actualName);
     juce::String getUserPresetName() const;
 
     // A/B compare of every setting except THROW, Output, Bypass and the THROW! key.
@@ -64,6 +69,7 @@ public:
     double getHostTempo() const { return hostTempo.load(std::memory_order_relaxed); }
 
     juce::AudioProcessorValueTreeState apvts;
+    vfd::ui::AudioActivity audioActivity; // telemetry only, never serialized
     std::atomic<float> inputLevel { 0.0f }, outputLevel { 0.0f };
 
     // Programs a MIDI note selects when "Note picks room" is on: C1 (36) upward.

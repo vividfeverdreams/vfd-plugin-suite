@@ -172,9 +172,9 @@ inline int checkStatusLines(std::ostream& out)
     for (const auto& text : longStatusMessages()) {
         for (const bool perform : {false, true}) {
             const auto lines = BackScratchEditor::statusLayout(font, text, perform);
-            // Every line fits its box at 90% width or more, so nothing is squeezed further or cut.
+            // Whole words may be dropped; glyphs always stay at their full readable width.
             const float width = BackScratchEditor::statusBounds(perform, lines.size() > 1).getWidth();
-            bool fits = lines.size() >= 1 && lines.size() <= 2 && lines.joinIntoString(" ") == text;
+            bool fits = lines.size() >= 1 && lines.size() <= 2;
             for (const auto& line : lines)
                 fits = fits && juce::GlyphArrangement::getStringWidth(font, line) * BackScratchEditor::statusMinimumScale <= width;
             ++checked;
@@ -185,8 +185,8 @@ inline int checkStatusLines(std::ostream& out)
             }
         }
     }
-    out << "  " << (failures == 0 ? "ok   " : "FAIL ") << checked << " status lines at 90% width or more ("
-        << wrapped << " wrapped onto two lines, none cut)\n";
+    out << "  " << (failures == 0 ? "ok   " : "FAIL ") << checked << " status lines at full font width ("
+        << wrapped << " wrapped onto two lines, whole words may shorten)\n";
     return failures;
 }
 

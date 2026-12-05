@@ -7,6 +7,7 @@
 #include "Compatibility.h"
 #include "VersionCompare.h"
 #include "ABRender.h"
+#include "AuditUiTests.h"
 
 #include <juce_graphics/juce_graphics.h>
 #include <algorithm>
@@ -556,14 +557,15 @@ private:
     using Tab = shifty::ShiftyEditor::MotionTab;
     struct Case { const char* name; Page page; Tab tab; juce::Rectangle<float> design; bool saving; const char* button; };
     const std::vector<Case> cases {
-        { "LFO shape", Page::motion, Tab::lfo, {170, 416, 160, 55}, false, nullptr },
-        { "LFO rate", Page::motion, Tab::lfo, {330, 416, 190, 55}, false, nullptr },
-        { "LFO target", Page::motion, Tab::lfo, {830, 416, 121, 55}, false, nullptr },
-        { "YOI from", Page::motion, Tab::yoi, {350, 416, 140, 55}, false, nullptr },
-        { "YOI to", Page::motion, Tab::yoi, {490, 416, 140, 55}, false, nullptr },
-        { "Preset folder", Page::presets, Tab::lfo, {640, 204, 290, 38}, false, nullptr },
+        { "LFO shape", Page::motion, Tab::lfo, {}, false, "LFO shape" },
+        { "LFO rate", Page::motion, Tab::lfo, {}, false, "LFO rate" },
+        { "LFO target", Page::motion, Tab::lfo, {}, false, "Motion target" },
+        { "YOI from", Page::motion, Tab::yoi, {}, false, "YOI from" },
+        { "YOI to", Page::motion, Tab::yoi, {}, false, "YOI to" },
+        { "Preset folder", Page::presets, Tab::lfo, {}, false, "All folders" },
         { "Save folder", Page::presets, Tab::lfo, {728, 357, 112, 40}, true, nullptr },
         { "LOCKS", Page::sound, Tab::lfo, {}, false, "Locks" },
+        { "Preset name", Page::sound, Tab::lfo, {}, false, "Preset menu" },
     };
 
     juce::Rectangle<int> screenAreaFor(const juce::Rectangle<float>& design) const {
@@ -574,53 +576,41 @@ private:
         return editor->localAreaToGlobal(local.toNearestInt());
     }
 
-    std::vector<juce::Component*> desktopWindows() const {
-        std::vector<juce::Component*> list;
-        auto& desktop = juce::Desktop::getInstance();
-        for (int i = 0; i < desktop.getNumComponents(); ++i) list.push_back(desktop.getComponent(i));
-        return list;
-    }
-
     void timerCallback() override {
+        stopTimer(); // the tiny dispatch steps below must not re-enter this test case
         if (index >= cases.size()) {
-            stopTimer();
             juce::MessageManager::getInstance()->stopDispatchLoop();
             return;
         }
         const auto& c = cases[index];
-        if (!menuOpen) {
-            editor->showPageForTesting(c.page, c.tab);
-            if (c.saving) editor->beginPresetSaveForTesting();
-            before = desktopWindows();
-            if (c.button != nullptr) {
-                auto* button = dynamic_cast<juce::Button*>(findComponent(*editor, c.button));
-                if (button == nullptr) {
-                    std::cout << "FAIL " << c.name << ": no button named " << c.button << "\n";
-                    ++failures;
-                    ++index;
-                    return;
-                }
-                anchor = button->getScreenBounds();
-                button->onClick(); // what a click runs, synchronously
-            } else {
-                anchor = screenAreaFor(c.design);
-                const auto at = editor->getLocalPoint(nullptr, anchor.getCentre()).toFloat();
-                const auto now = juce::Time::getCurrentTime();
-                editor->mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), at,
-                    juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier), juce::MouseInputSource::defaultPressure,
-                    juce::MouseInputSource::defaultOrientation, juce::MouseInputSource::defaultRotation,
-                    juce::MouseInputSource::defaultTiltX, juce::MouseInputSource::defaultTiltY,
-                    editor.get(), editor.get(), now, at, now, 1, false));
+        editor->showPageForTesting(c.page, c.tab);
+        if (c.saving) editor->beginPresetSaveForTesting();
+        if (c.button != nullptr) {
+            auto* button = dynamic_cast<juce::Button*>(findComponent(*editor, c.button));
+            if (button == nullptr || !button->isShowing() || !button->onClick) {
+                std::cout << "FAIL " << c.name << ": no visible action named " << c.button << "\n";
+                ++failures;
+                ++index;
+                startTimer(50);
+                return;
             }
-            menuOpen = true;
+            anchor = button->getScreenBounds();
+            button->onClick(); // menu keys may queue a SafePointer callback
+        } else {
+            anchor = screenAreaFor(c.design);
+            const auto at = editor->getLocalPoint(nullptr, anchor.getCentre()).toFloat();
+            const auto now = juce::Time::getCurrentTime();
+            editor->mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), at,
+                juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier), juce::MouseInputSource::defaultPressure,
+                juce::MouseInputSource::defaultOrientation, juce::MouseInputSource::defaultRotation,
+                juce::MouseInputSource::defaultTiltX, juce::MouseInputSource::defaultTiltY,
+                editor.get(), editor.get(), now, at, now, 1, false));
         }
-        // A dropdown's window exists as soon as it is shown; measure it before the real pointer
-        // (which is not over it) makes JUCE close it.
-        juce::Component* menu = nullptr;
-        for (auto* w : desktopWindows())
-            if (std::find(before.begin(), before.end(), w) == before.end() && w->isVisible()) menu = w;
+        // Inspect synchronous menus before pumping. For queued openers, pump in 1 ms
+        // steps and measure the first visible popup, before JUCE's background timer closes it.
+        auto menu = shifty::tests::nativeMenu::waitForPopup();
         if (menu == nullptr) {
-            std::cout << "FAIL " << c.name << ": no menu opened\n";
+            std::cout << "FAIL " << c.name << ": no menu opened within 100 ms (1 ms dispatch steps)\n";
             ++failures;
         } else {
             const auto m = menu->getScreenBounds();
@@ -633,17 +623,17 @@ private:
                       << m.toString() << (below ? " (drops below it)" : above ? " (opens above it)" : " (detached)") << "\n";
         }
         juce::PopupMenu::dismissAllActiveMenus();
-        menuOpen = false;
+        shifty::tests::nativeMenu::finishClose();
+        if (c.saving) editor->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
         ++index;
+        startTimer(50);
     }
 
     shifty::ShiftyProcessor processor;
     std::unique_ptr<shifty::ShiftyEditor> editor;
     std::unique_ptr<juce::DocumentWindow> window;
-    std::vector<juce::Component*> before;
     juce::Rectangle<int> anchor;
     size_t index = 0;
-    bool menuOpen = false;
 };
 
 /** After a click on RANDOM only the editor holds the keyboard, so no focus ring is drawn round the key
@@ -688,7 +678,7 @@ bool checkNoFocusRingAfterRandom(const juce::File& directory, const juce::File& 
                                    std::abs(a.getBlue() - b.getBlue()) });
             }
         auto* focused = juce::Component::getCurrentlyFocusedComponent();
-        const bool clicked = processor.currentPresetName() == "Random Variation" && name != "Random Variation";
+        const bool clicked = processor.currentPresetName().startsWith(juce::String::fromUTF8("NEW · ")) && processor.currentPresetName() != name;
         const bool written = writePng(after, directory.getChildFile("26-random-clicked.png"));
         std::cout << (written ? "wrote " : "FAILED ") << directory.getChildFile("26-random-clicked.png").getFullPathName()
                   << "; RANDOM " << (clicked ? "clicked" : "NOT clicked") << ", keyboard on "
@@ -822,6 +812,10 @@ int renderGallery(const juce::File& directory, double scaleOverride = 0.0) {
 }
 
 int main(int argc, char* argv[]) {
+    if(argc==3 && juce::String::fromUTF8(argv[1])=="--audit-ui") {
+        juce::ScopedJuceInitialiser_GUI gui;
+        return shifty::audit::run(juce::File(juce::String::fromUTF8(argv[2])));
+    }
     if (argc == 2 && juce::String::fromUTF8(argv[1]) == "--feature-tests") {
         juce::ScopedJuceInitialiser_GUI gui;
         const int original = shifty::tests::runFeatureTests();

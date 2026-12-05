@@ -284,12 +284,12 @@ void checkUserPresetFolders(Checks& checks)
 
 void checkEditorSize(Checks& checks)
 {
-    // Size choices that fit a display: width <= area width, height + 60 <= area height.
+    // Size choices that fit a display: width <= area width, height + 24 <= area height.
     const auto fits = [](int width, int height) { return ShiftyEditor::sizesFitting({ 0, 0, width, height }); };
     checks.require(ShiftyEditor::sizeFor(1.0) == juce::Point<int>(650, 849), "100% is 650 x 849");
     checks.require(fits(2560, 1440) == std::vector<double>{ 0.9, 1.0, 1.25, 1.5 }, "every size fits 2560 x 1440");
     checks.require(fits(1920, 1080) == std::vector<double>{ 0.9, 1.0 }, "90% and 100% fit 1920 x 1080");
-    checks.require(fits(1440, 900) == std::vector<double>{ 0.9 }, "only 90% fits 1440 x 900");
+    checks.require(fits(1440, 900) == std::vector<double>{ 0.9, 1.0 }, "90% and 100% fit 1440 x 900 with 24 px room");
 
     // The size is saved with the project, without a parameter, and the host is told.
     ShiftyProcessor processor;
@@ -322,7 +322,7 @@ void checkEditorSize(Checks& checks)
         int items = 0;
         for (juce::PopupMenu::MenuItemIterator it(menu); it.next();)
             if (it.getItem().itemID > 0) ++items;
-        checks.require(items == 4, "the size menu offers 90%, 100%, 125% and 150%");
+        checks.require(items == 5, "the size menu offers 90%, 100%, 125%, 150% and Fit to screen");
     }
     root.deleteRecursively();
     checks.section("editor size: four choices, fitting rule, saved as non-parameter state");
@@ -368,7 +368,7 @@ void checkEditorMouse(Checks& checks)
         const auto near = [](double a, double b, double tolerance) { return std::abs(a - b) <= tolerance; };
         const auto raw = [&host](const char* id) { return static_cast<double>(host.parameters().getRawParameterValue(id)->load()); };
 
-        // A value strip: a click never jumps, drags are relative, Shift is 5x finer.
+        // A value strip: a click never jumps, drags are relative, Shift is 10x finer.
         auto* amount = editor.sliderForTesting("yoiAmount");
         GestureCounter gestures;
         host.parameters().getParameter("yoiAmount")->addListener(&gestures);
@@ -381,9 +381,9 @@ void checkEditorMouse(Checks& checks)
         amount->mouseDrag(sliderEvent(*amount, start.translated(25.0f, -25.0f), start));
         checks.require(near(amount->getValue(), 0.7, 0.002), "dragging AMOUNT right raises it too");
         amount->mouseDrag(sliderEvent(*amount, start.translated(25.0f, 0.0f), start, juce::ModifierKeys::shiftModifier));
-        checks.require(near(amount->getValue(), 0.68, 0.002), "Shift drags 5x finer, with no jump when it is pressed");
+        checks.require(near(amount->getValue(), 0.69, 0.002), "Shift drags 10x finer, with no jump when it is pressed");
         amount->mouseDrag(sliderEvent(*amount, start.translated(25.0f, 25.0f), start));
-        checks.require(near(amount->getValue(), 0.58, 0.002), "releasing Shift mid-drag continues from where the value is");
+        checks.require(near(amount->getValue(), 0.59, 0.002), "releasing Shift mid-drag continues from where the value is");
         amount->mouseDrag(sliderEvent(*amount, start.translated(25.0f, -2000.0f), start));
         checks.require(near(amount->getValue(), 1.0, 1.0e-6), "AMOUNT stops at 100%");
         amount->mouseDrag(sliderEvent(*amount, start.translated(25.0f, -2010.0f), start));
@@ -414,7 +414,7 @@ void checkEditorMouse(Checks& checks)
         shift->mouseDrag(sliderEvent(*shift, centre.translated(0.0f, -25.0f), centre));
         shift->mouseDrag(sliderEvent(*shift, centre.translated(0.0f, -50.0f), centre, juce::ModifierKeys::shiftModifier));
         shift->mouseUp(sliderEvent(*shift, centre.translated(0.0f, -50.0f), centre));
-        checks.require(near(shift->getValue(), 2.88, 0.02), "SHIFT knob: 25 px is 2.4 st, then 25 px with Shift adds 0.48 st");
+        checks.require(near(shift->getValue(), 2.64, 0.02), "SHIFT knob: 25 px is 2.4 st, then 25 px with Shift adds 0.24 st");
 
         // The vowel bar follows the mouse along its drawn OO..EE marks.
         editor.showPageForTesting(ShiftyEditor::Page::voice);
@@ -451,7 +451,7 @@ void checkRandomPreset(Checks& checks)
         checks.require(dice != nullptr, "the presets page has a Random preset button");
         if (dice == nullptr) return;
         editor.showPageForTesting(ShiftyEditor::Page::sound);
-        checks.require(!dice->isVisible(), "the dice is hidden away from the presets page");
+        checks.require(dice->isVisible(), "shuffle is available on SOUND");
         editor.showPageForTesting(ShiftyEditor::Page::presets);
         checks.require(dice->isVisible() && dice->getTooltip().isNotEmpty(), "the dice shows on the presets page, with a tooltip");
 
@@ -473,7 +473,7 @@ void checkRandomPreset(Checks& checks)
             }
         }
         checks.require(!repeats, "the dice never reloads the preset already loaded");
-        checks.require(!originals, "from all folders the dice skips the original 0.4.2 sounds");
+        checks.require(originals, "shuffle includes the original 0.4.2 sounds");
         checks.require(folders.size() >= 6, "the dice reaches across the factory folders");
         checks.require(undoable, "a dice roll is one Undo step");
 
@@ -482,22 +482,22 @@ void checkRandomPreset(Checks& checks)
         bool inFolder = true;
         for (int i = 0; i < 20; ++i) {
             dice->onClick();
-            inFolder = inFolder && host.currentPresetFolder() == "Growl";
+            inFolder = inFolder && ShiftyProcessor::factoryPresetIndex(host.currentPresetFolder(),host.currentPresetName())>=0;
         }
-        checks.require(inFolder, "with a folder chosen the dice stays in it");
+        checks.require(inFolder, "a folder filter leaves whole-bank shuffle available");
         // The Classic folder holds only originals, so they are the candidates there.
         editor.selectPresetFilterForTesting(0, "Classic");
         dice->onClick();
-        checks.require(host.isOriginalSound() && host.currentPresetFolder() == "Classic",
-                       "in the Classic folder the dice picks an original sound");
+        checks.require(ShiftyProcessor::factoryPresetIndex(host.currentPresetFolder(),host.currentPresetName())>=0,
+                       "even a Classic filter uses whole-bank shuffle");
         // Nothing to pick: harmless.
         editor.selectPresetFilterForTesting(1, {});
         const auto before = host.currentPresetName();
         dice->onClick();
-        checks.require(host.currentPresetName() == before, "an empty list leaves the sound alone");
+        checks.require(host.currentPresetName() != before, "an empty USER view still shuffles the whole bank");
     }
     root.deleteRecursively();
-    checks.section("random preset: filtered list, no repeats, skips originals, one Undo step");
+    checks.section("random preset: whole bank, no repeats, includes originals, one Undo step");
 }
 
 inline int runRedesignTests()

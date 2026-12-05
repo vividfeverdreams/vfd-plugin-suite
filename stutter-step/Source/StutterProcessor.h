@@ -3,6 +3,8 @@
 #include "SlapDelay.h"
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <atomic>
+#include <deque>
+#include "VfdUiLogic.h"
 
 class StutterProcessor final : public juce::AudioProcessor
 {
@@ -46,6 +48,20 @@ public:
     // and slap send together. Marks the groove as edited, like any other edit.
     void nudge (int steps);
 
+    // Nonserialized, 64 complete edits. Nested calls coalesce into one lane drag/load/roll.
+    void beginPatternEdit();
+    void endPatternEdit();
+    bool undoPattern();
+    bool redoPattern();
+    int undoCount() const;
+    int redoCount() const;
+    void markEdited();
+    struct PatternEdit {
+        explicit PatternEdit (StutterProcessor& processor) : owner (processor) { owner.beginPatternEdit(); }
+        ~PatternEdit() { owner.endPatternEdit(); }
+        StutterProcessor& owner;
+    };
+
     // ---- groove identity and editor preferences (message thread) ----
     struct GrooveInfo
     {
@@ -74,9 +90,14 @@ public:
     static juce::File userGrooveRoot();
     static juce::Array<juce::File> userGrooveFiles();   // sorted by name
     static juce::String cleanGrooveName (const juce::String&);
-    // Saves the current groove to USER. Saving the loaded user groove under its own name updates its file; any
-    // other taken name gets a number instead, so a saved groove is never replaced by a different one.
-    juce::Result saveUserGroove (const juce::String& name);
+    static juce::String saveGrooveName (const juce::String&); // preserves generated numbered-copy suffixes
+    // Saves to USER with a numbered copy on collision. Replacement requires an explicit true argument;
+    // the editor obtains that choice from the common native collision menu.
+    juce::Result saveUserGroove (const juce::String& name, bool replace = false);
+    // UI save flow uses the existing schema, then updates identity after verified publication only.
+    juce::MemoryBlock userGrooveBytes() const;
+    juce::File userGrooveFileFor (const juce::String&) const;
+    void didSaveUserGroove (const juce::String&, const juce::File& verifiedFile = juce::File());
     bool loadUserGroove (const juce::File&);
     int userGrooveIndex() const;                 // the loaded user groove's place in userGrooveFiles(), or -1
     void stepGroove (int direction);             // through the factory grooves, then the user grooves
@@ -113,11 +134,29 @@ public:
     std::atomic<double> uiPosition { 0.0 }, uiBpm { 120.0 };
     std::atomic<float> uiGate { 0.0f }, uiPeakLeft { 0.0f }, uiPeakRight { 0.0f };
     std::atomic<bool> uiPlaying { false };
+    vfd::ui::AudioActivity audioActivity;
+    vfd::ui::PeakHold peakLeft, peakRight;
 
 private:
     // Only state/UI/program access takes this lock; processBlock uses atomic cells/parameters.
     mutable juce::CriticalSection grooveMutex;
     GrooveInfo groove;
+    struct EditState {
+        stutter::Pattern pattern;
+        std::array<float, 17> values;
+        GrooveInfo identity;
+        juce::File userFile;
+    };
+    struct Edit { EditState before, after; };
+    EditState editState() const;
+    void restoreEdit (const EditState&);
+    static bool sameEdit (const EditState&, const EditState&);
+    std::deque<Edit> undoEdits, redoEdits;
+    EditState editStart {};
+    int editDepth = 0;
+    bool historyReady = false;
+    // Folder identity is UI-only. Root-file state identities remain exactly as before.
+    juce::File activeUserFile;
 
     void setParamValue (const juce::String& id, float value);
     void applyGroove (const stutter::Pattern&, float swing, float length);

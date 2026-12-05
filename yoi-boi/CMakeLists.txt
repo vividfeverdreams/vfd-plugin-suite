@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(YoiBoi VERSION 0.3.0 LANGUAGES C CXX)
+project(YoiBoi VERSION 0.3.1 LANGUAGES C CXX)
 
 if (APPLE)
     enable_language(OBJCXX)
@@ -106,6 +106,8 @@ if (YOIBOI_BUILD_TESTS)
     target_sources(YoiBoiTests PRIVATE
         Tests/TestMain.cpp
         Tests/ProcessorTests.cpp
+        Tests/SuiteConsoleTests.cpp
+        Tests/SuiteGuiTests.cpp
         Tests/EngineCompatibilityTests.cpp
         Tests/EditorInteractionTests.cpp
         Tests/RegressionTests.cpp

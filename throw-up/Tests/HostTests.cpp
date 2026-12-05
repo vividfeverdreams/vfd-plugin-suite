@@ -3,6 +3,7 @@
 #include "Presets.h"
 #include "PresetAutomationTests.h"
 #include "Tests/HostKeysTest.h"
+#include "VfdInfo.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <iostream>
 #include <set>
@@ -131,17 +132,66 @@ int runHostKeysTests()
     juce::MessageManager::getInstance()->runDispatchLoopUntil(100);
     auto* peer = holder.getPeer();
     check(peer != nullptr, "extended host-keys window opens");
-    const auto click = [&](juce::Component& target) {
-        const auto at = holder.getLocalPoint(&target, target.getLocalBounds().getCentre()).toFloat();
+    const auto clickAt = [&](juce::Point<int> editorPoint) {
+        const auto at = holder.getLocalPoint(editor.get(), editorPoint).toFloat();
         const auto time = juce::Time::currentTimeMillis();
         peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at,
             juce::ModifierKeys::leftButtonModifier, juce::MouseInputSource::defaultPressure,
             juce::MouseInputSource::defaultOrientation, time);
         peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at, {},
             juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time + 30);
+        const int clicks = juce::Desktop::getInstance().getMainMouseSource().getNumberOfMultipleClicks();
         juce::MessageManager::getInstance()->runDispatchLoopUntil(30);
+        return clicks;
     };
-    probe.openTextField();
+    const auto click = [&](juce::Component& target) {
+        return clickAt(editor->getLocalPoint(&target, target.getLocalBounds().getCentre()));
+    };
+    const auto openValueField = [&](juce::Label& label) {
+        // Dispatch the source clicks too: direct mouseDoubleClick callbacks
+        // leave JUCE's click history at the previous destination (#16 in round 1).
+        click(label);
+        if (&label == output)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil(juce::MouseEvent::getDoubleClickTimeout() + 100);
+        else
+            click(label);
+        return label.getCurrentTextEditor();
+    };
+    const auto scenarioCheck = [&](bool ok, const juce::String& scenario, const juce::String& message) {
+        auto description = scenario + ": " + message;
+        if (!ok) {
+            const auto describe = [](juce::Component* component) {
+                return component == nullptr ? juce::String("none")
+                    : "'" + component->getName() + "' (" + juce::String(typeid(*component).name()) + ")";
+            };
+            description += "; focus=" + describe(juce::Component::getCurrentlyFocusedComponent())
+                + "; modal=" + describe(juce::Component::getCurrentlyModalComponent());
+        }
+        check(ok, description.toRawUTF8());
+    };
+    const auto checkReleased = [&](juce::Label& label, const juce::String& scenario) {
+        scenarioCheck(!label.isBeingEdited() && !label.isCurrentlyModal()
+                          && juce::Component::getCurrentlyModalComponent() == nullptr
+                          && juce::Component::getCurrentlyFocusedComponent() == editor.get(), scenario,
+                      "shell, knob, key and readout clicks release the value field and modal state");
+    };
+    const auto checkHostKeys = [&](const juce::String& scenario) {
+        for (const auto& key : std::array<juce::KeyPress, 6> {{
+                { juce::KeyPress::spaceKey, {}, ' ' }, { juce::KeyPress::returnKey, {}, 0 }, { 'a', {}, 'a' },
+                { 'z', juce::ModifierKeys::commandModifier, 0 },
+                { 'z', juce::ModifierKeys::commandModifier | juce::ModifierKeys::shiftModifier, 0 },
+                { juce::KeyPress::leftKey, juce::ModifierKeys::commandModifier, 0 } }})
+            scenarioCheck(!peer->handleKeyPress(key), scenario,
+                          "host key passes through: " + key.getTextDescription());
+        const int before = processor.getCurrentProgram();
+        scenarioCheck(peer->handleKeyPress(juce::KeyPress(juce::KeyPress::rightKey))
+                          && processor.getCurrentProgram() != before, scenario,
+                      "plain arrow browses presets after every outside click");
+        scenarioCheck(peer->handleKeyPress(juce::KeyPress(juce::KeyPress::leftKey))
+                          && processor.getCurrentProgram() == before, scenario,
+                      "opposite arrow restores the preset after every outside click");
+    };
+    openValueField(*output);
     click(*findNamed(*editor, "SIZE"));
     juce::MessageManager::getInstance()->runDispatchLoopUntil(60);
     check(!output->isBeingEdited() && juce::Component::getCurrentlyFocusedComponent() == editor.get(),
@@ -154,11 +204,96 @@ int runHostKeysTests()
     juce::MessageManager::getInstance()->runDispatchLoopUntil(juce::MouseEvent::getDoubleClickTimeout() + 100);
     check(!output->isBeingEdited() && juce::Component::getCurrentlyFocusedComponent() == editor.get(),
           "clicking away during Output's edit delay prevents a late focus grab");
+
+    // Invalid Return deliberately keeps typing open. An outside click must
+    // still leave the modal Label, including when a selected value became blank
+    // after space (the original shared host-keys regression).
+    struct ValueCase { const char* label; const char* id; const char* typed; float expected; };
+    int scenarioIndex = 0;
+    for (const auto& valueCase : std::array<ValueCase, 3> {{
+            { "OUTPUT value", "output", "-4.2 dB", -4.2f },
+            { "DECAY value", "decay", "1200 ms", 1.2f },
+            { "LOW CUT value", "lowCut", "320 Hz", 320.f } }}) {
+        auto* label = dynamic_cast<juce::Label*>(findNamed(*editor, valueCase.label));
+        check(label != nullptr, "outside-click regression finds physical and screen readouts");
+        for (const auto* destination : { "shell", "SIZE", "Page ROOM", "DIFFUSION value" })
+            for (const bool valid : { false, true }) {
+                const auto scenario = "outside-click #" + juce::String(++scenarioIndex) + "/24: "
+                    + valueCase.label + " -> " + destination + (valid ? " [valid units]" : " [invalid whitespace]");
+                const float original = get(processor, valueCase.id);
+                auto* field = openValueField(*label);
+                scenarioCheck(field != nullptr && juce::Component::getCurrentlyFocusedComponent() == field,
+                              scenario, "real value-edit convention takes typing focus");
+                field->setText(valid ? valueCase.typed : " ", false);
+                if (!valid) {
+                    scenarioCheck(peer->handleKeyPress(juce::KeyPress(juce::KeyPress::returnKey))
+                                      && label->isBeingEdited() && juce::Component::getCurrentlyFocusedComponent() == field,
+                                  scenario, "invalid Return keeps the value field open for correction");
+                    scenarioCheck(juce::exactlyEqual(get(processor, valueCase.id), original),
+                                  scenario, "invalid Return never changes the parameter");
+                }
+                if (juce::String(destination) == "shell") clickAt(probe.blankSpot);
+                else click(*findNamed(*editor, destination));
+                checkReleased(*label, scenario);
+                scenarioCheck(valid ? std::abs(get(processor, valueCase.id) - valueCase.expected) < .001f
+                                    : juce::exactlyEqual(get(processor, valueCase.id), original), scenario,
+                              "outside click commits valid units and discards invalid text");
+                checkHostKeys(scenario);
+            }
+    }
+    // Deliberately reproduce the old #16 click history as well. A programmatic
+    // editor opening between two real destination clicks must not let the
+    // dismissal's double-click callback reopen DIFFUSION or reset OUTPUT.
+    auto* decay = dynamic_cast<juce::Label*>(findNamed(*editor, "DECAY value"));
+    for (const auto* destination : { "DIFFUSION value", "OUTPUT value" })
+        for (const bool multiple : { false, true })
+            for (const bool valid : { false, true }) {
+                auto* target = dynamic_cast<juce::Label*>(findNamed(*editor, destination));
+                const auto scenario = juce::String("dismissal callback: DECAY value -> ") + destination
+                    + (multiple ? " [double-click]" : " [single-click]")
+                    + (valid ? " [valid units]" : " [invalid whitespace]");
+                clickAt(probe.blankSpot);
+                set(processor, "output", -6.5f);
+                const float targetOriginal = get(processor, target == output ? "output" : "diffusion");
+                const float original = get(processor, "decay");
+                if (multiple) click(*target);
+                decay->showEditor(); // isolate the destination's click history
+                auto* field = decay->getCurrentTextEditor();
+                scenarioCheck(field != nullptr && juce::Component::getCurrentlyFocusedComponent() == field,
+                              scenario, "source value field takes typing focus");
+                field->setText(valid ? "1200 ms" : " ", false);
+                const int clicks = click(*target);
+                scenarioCheck(multiple ? clicks >= 2 : clicks == 1, scenario,
+                              "JUCE delivers the intended single/double dismissal click");
+                checkReleased(*decay, scenario);
+                scenarioCheck(!target->isBeingEdited()
+                                  && juce::exactlyEqual(get(processor, target == output ? "output" : "diffusion"), targetOriginal),
+                              scenario, "dismissal neither edits nor resets the destination value");
+                scenarioCheck(valid ? std::abs(get(processor, "decay") - 1.2f) < .001f
+                                    : juce::exactlyEqual(get(processor, "decay"), original), scenario,
+                              "dismissal commits valid units and reverts invalid text");
+                juce::MessageManager::getInstance()->runDispatchLoopUntil(juce::MouseEvent::getDoubleClickTimeout() + 100);
+                checkReleased(*decay, scenario);
+                scenarioCheck(!target->isBeingEdited(), scenario, "dismissal never schedules late value entry");
+                checkHostKeys(scenario);
+            }
+    // A fresh gesture still performs the documented Output reset, and another
+    // fresh single click still opens its delayed value field.
+    clickAt(probe.blankSpot);
+    set(processor, "output", -6.5f);
+    click(*output); click(*output);
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(juce::MouseEvent::getDoubleClickTimeout() + 100);
+    check(!output->isBeingEdited() && std::abs(get(processor, "output")) < .001f,
+          "a fresh Output double-click still resets to 0 dB without typing");
+    check(openValueField(*output) != nullptr, "a fresh Output single click still opens value entry after dismissals");
+    clickAt(probe.blankSpot);
+    checkReleased(*output, "fresh Output entry");
+    checkHostKeys("fresh Output entry");
     throwup::tests::PresetHostObserver host(processor);
     for (const auto& [code, direction] : std::array<std::pair<int, int>, 4> {{
             { juce::KeyPress::leftKey, -1 }, { juce::KeyPress::upKey, -1 },
             { juce::KeyPress::rightKey, 1 }, { juce::KeyPress::downKey, 1 } }}) {
-        processor.loadFactoryPreset(direction < 0 ? 0 : throwup::legacyPresetStart() - 1);
+        processor.loadFactoryPreset(direction < 0 ? 0 : processor.getNumPrograms() - 1);
         juce::MemoryBlock before, keyboard, physical;
         processor.getStateInformation(before);
         // Both paths start from the same restored state (a restore hands the host
@@ -189,12 +324,30 @@ int runHostKeysTests()
                   "modified arrow reaches the host without loading a preset");
     check(!peer->handleKeyPress(juce::KeyPress(juce::KeyPress::escapeKey)), "Escape reaches the host with nothing to cancel");
     presets->showPopup();
-    juce::MessageManager::getInstance()->runDispatchLoopUntil(60);
+    auto* presetPopup = juce::Component::getCurrentlyModalComponent();
+    check(presetPopup != nullptr && presetPopup->getParentComponent() == nullptr && presetPopup->isOnDesktop(),
+          "preset popup exists as a free-floating menu before the inactive-process timer");
     juce::PopupMenu::dismissAllActiveMenus();
     juce::MessageManager::getInstance()->runDispatchLoopUntil(100);
     check(!presets->hasKeyboardFocus(true) && !peer->handleKeyPress(juce::KeyPress(juce::KeyPress::returnKey))
               && !peer->handleKeyPress(juce::KeyPress(juce::KeyPress::spaceKey, {}, ' ')),
           "closing the real preset popup leaves Return and space with the host");
+
+    // Real clicks (ComboBox's mouse path, not a direct showPopup call) must open the
+    // preset menu every time. 2026-11-19: it opened once, then never again.
+    for (int attempt = 1; attempt <= 3; ++attempt) {
+        presets->mouseDown(mouseEvent(*presets, 1));
+        presets->mouseUp(mouseEvent(*presets, 1));
+        bool opened = false;
+        for (int step = 0; step < 100 && !opened; ++step) {
+            juce::MessageManager::getInstance()->runDispatchLoopUntil(2);
+            opened = juce::Component::getCurrentlyModalComponent() != nullptr;
+        }
+        check(opened, "clicking the preset display opens its menu, every time");
+        juce::PopupMenu::dismissAllActiveMenus();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil(100);
+        check(!presets->isPopupActive(), "the preset display is ready to open again after its menu closes");
+    }
 
     // Hiding an ancestor of the editor must release a held momentary key too.
     auto* key = findNamed(*editor, "THROW!");
@@ -526,11 +679,10 @@ void runFeatureHostTests(const juce::File* folder)
         ThrowUpEditor editor(p);
         auto* menu = dynamic_cast<juce::ComboBox*>(findNamed(editor, "Factory presets"));
         editor.rebuildPresetMenu();
-        check(menu != nullptr && menu->getNumItems() == programs + 2, "preset menu lists factory rooms and both user presets");
+        check(menu != nullptr && menu->getNumItems() == programs + 4, "preset menu lists factory rooms and both user presets");
 
         // Random preset: draws from the factory folders and every user preset the menu lists,
-        // never the preset already loaded (a user preset by its name: both files above load as
-        // "Wide Thing"), skips an unreadable file, and keeps the 0.1.5 rooms to themselves.
+        // never the loaded file, skips unreadable files, and includes ORIGINAL rooms.
         auto* dice = dynamic_cast<juce::Button*>(findNamed(editor, "Random preset"));
         const auto loose = p.saveUserPreset("", "Loose Room");
         root.getChildFile("Broken.throwup").replaceWithText("not a preset");
@@ -538,14 +690,14 @@ void runFeatureHostTests(const juce::File* folder)
         auto* next = dynamic_cast<juce::Button*>(findNamed(editor, "Next preset"));
         auto* previous = dynamic_cast<juce::Button*>(findNamed(editor, "Previous preset"));
         check(next != nullptr && previous != nullptr, "both on-screen preset arrows exist");
-        p.loadFactoryPreset(throwup::legacyPresetStart() - 1);
+        p.loadFactoryPreset(p.getNumPrograms() - 1);
         next->onClick();
         // Menu order sorts by file name: "Wide Thing 2.throwup" (size 70) comes before "Wide Thing.throwup" (44.4).
-        check(p.getUserPresetName() == "Wide Thing" && std::abs(get(p, "size") - 70) < .05f && menu->getText() == "Wide Thing",
+        check(p.getUserPresetName() == "Wide Thing 2" && std::abs(get(p, "size") - 70) < .05f && menu->getText() == "Wide Thing 2",
               "next from the last factory room loads the first user file in menu order");
         next->onClick();
         check(p.getUserPresetName() == "Wide Thing" && std::abs(get(p, "size") - 44.4f) < .05f,
-              "next visits a second user file even when both load under the same name");
+              "next visits the other saved user file");
         next->onClick();
         check(p.getUserPresetName() == "Loose Room" && menu->getText() == "Loose Room",
               "next skips an unreadable user file and reaches the loose user preset");
@@ -556,12 +708,12 @@ void runFeatureHostTests(const juce::File* folder)
         check(p.getUserPresetName() == "Loose Room", "previous from the first factory room wraps to the last user preset");
         previous->onClick();
         check(p.getUserPresetName() == "Wide Thing" && std::abs(get(p, "size") - 44.4f) < .05f,
-              "previous skips an unreadable file and reaches the second same-named user file");
+              "previous skips unreadable files and reaches the original user preset");
         previous->onClick();
-        check(p.getUserPresetName() == "Wide Thing" && std::abs(get(p, "size") - 70) < .05f,
-              "previous visits the first same-named user file");
+        check(p.getUserPresetName() == "Wide Thing 2" && std::abs(get(p, "size") - 70) < .05f,
+              "previous visits the numbered user copy");
         previous->onClick();
-        check(p.getUserPresetName().isEmpty() && p.getCurrentProgram() == throwup::legacyPresetStart() - 1,
+        check(p.getUserPresetName().isEmpty() && p.getCurrentProgram() == p.getNumPrograms() - 1,
               "previous from the first user file returns to the last factory room");
         editor.rebuildPresetMenu();
         menu->setSelectedId(1000, juce::sendNotificationSync);
@@ -588,18 +740,17 @@ void runFeatureHostTests(const juce::File* folder)
             }
         }
         check(!repeated, "random preset never re-picks the loaded preset, factory or user, and skips unreadable files");
-        check(userPicks == std::set<std::string> { "Wide Thing", "Loose Room" } && factoryPicks > 1000 && !legacyPicked,
-              "random preset draws from the factory folders and every user preset the menu lists, never a 0.1.5 room");
+        check(userPicks == std::set<std::string> { "Wide Thing", "Wide Thing 2", "Loose Room" } && factoryPicks > 1000 && legacyPicked,
+              "shuffle draws from all current/original factory folders and USER");
         check(!misnamed, "the preset display names every random pick, including one user preset after another");
         p.loadFactoryPreset(throwup::legacyPresetStart() + 3);
         bool stayed = true;
         for (int i = 0; i < 200; ++i) {
             const int before = p.getCurrentProgram();
             dice->onClick();
-            stayed = stayed && p.getUserPresetName().isEmpty() && p.getCurrentProgram() >= throwup::legacyPresetStart()
-                  && p.getCurrentProgram() != before;
+            stayed = stayed && (p.getUserPresetName().isNotEmpty() || p.getCurrentProgram() != before);
         }
-        check(stayed, "from a 0.1.5 room, random preset picks another 0.1.5 room");
+        check(stayed, "from an ORIGINAL room, shuffle chooses a different saved item");
         ThrowUpProcessor::setUserPresetRootForTesting({});
         root.deleteRecursively();
     }
@@ -625,17 +776,17 @@ void runFeatureHostTests(const juce::File* folder)
         // Size menu: sizes that do not fit the display are disabled; the size is saved.
         const juce::Rectangle<int> laptop { 0, 0, 1440, 875 }, desktop { 0, 0, 2560, 1415 };
         check(ThrowUpEditor::scaleFits(0.9f, laptop) && !ThrowUpEditor::scaleFits(1.0f, laptop)
-              && ThrowUpEditor::scaleFits(1.5f, desktop), "size fit rule: width and height + 60 within the display");
+              && ThrowUpEditor::scaleFits(1.5f, desktop), "size fit rule: 24 px breathing room within display");
         check(juce::exactlyEqual(ThrowUpEditor::initialScale(0.0f, desktop), 1.0f) && juce::exactlyEqual(ThrowUpEditor::initialScale(0.0f, laptop), 0.9f)
               && juce::exactlyEqual(ThrowUpEditor::initialScale(1.25f, desktop), 1.25f) && juce::exactlyEqual(ThrowUpEditor::initialScale(1.5f, laptop), 0.9f),
               "editor opens at the saved size, or the largest that fits");
         ThrowUpProcessor p;
         ThrowUpEditor editor(p);
         auto menu = editor.createSizeMenu(laptop);
-        check(enabledAt(menu, 1) && !enabledAt(menu, 2) && !enabledAt(menu, 3) && !enabledAt(menu, 4),
+        check(enabledAt(menu, 90) && !enabledAt(menu, 100) && !enabledAt(menu, 125) && !enabledAt(menu, 150) && enabledAt(menu, 1000),
               "on a small display only the sizes that fit are enabled");
         auto large = editor.createSizeMenu(desktop);
-        check(enabledAt(large, 1) && enabledAt(large, 2) && enabledAt(large, 3) && enabledAt(large, 4), "all sizes fit a large display");
+        check(enabledAt(large, 90) && enabledAt(large, 100) && enabledAt(large, 125) && enabledAt(large, 150) && enabledAt(large, 1000), "all sizes fit a large display");
         editor.applyScale(1.25f);
         check(editor.getWidth() == 825 && std::abs(p.getEditorScale() - 1.25f) < .001f, "the chosen size applies and is stored");
         juce::MemoryBlock state;
@@ -1039,6 +1190,8 @@ void checkInfoPage(ThrowUpEditor& editor, ThrowUpProcessor& processor, const juc
         check(processor.getParameters()[index]->getValue() == parameters[static_cast<size_t>(index)],
               "credits interaction preserves all host parameters");
 }
+#include "AuditUiTests.h"
+
 void renderDemo(const juce::File& file)
 {
     constexpr int rate = 48000, length = rate * 10, block = 128;
@@ -1095,6 +1248,13 @@ int main(int argc, char** argv)
             ThrowUpProcessor::setUserPresetRootForTesting({});
             presetRoot.deleteRecursively();
             return 0;
+        }
+        if (argc == 3 && (juce::String(argv[1]) == "--audit-ui" || juce::String(argv[1]) == "--audit-native")) {
+            const auto folder = juce::File(juce::String::fromUTF8(argv[2])); folder.createDirectory();
+            const auto auditRoot = folder.getChildFile("preset-sandbox-" + juce::Uuid().toString());
+            ThrowUpProcessor::setUserPresetRootForTesting(auditRoot);
+            runAuditUiTests(folder, juce::String(argv[1]) == "--audit-native");
+            ThrowUpProcessor::setUserPresetRootForTesting({}); auditRoot.deleteRecursively(); return 0;
         }
         if (argc == 2 && juce::String(argv[1]) == "--host-keys") {
             const int failures = runHostKeysTests();
@@ -1178,7 +1338,7 @@ int main(int argc, char** argv)
             check(std::abs(get(p, "mix") - 47) < .02f, "moving the actual THROW control changes its host parameter");
             set(p, "mix", 64);
             check(std::abs(throwKnob->getValue() - 64) < .02, "host automation updates the actual THROW control");
-            check(presetMenu != nullptr && presetMenu->getNumItems() == programs, "editor menu exposes every factory preset by folder");
+            check(presetMenu != nullptr && presetMenu->getNumItems() == programs + 3, "editor menu exposes every factory preset by folder");
             presetMenu->setSelectedId(44, juce::sendNotificationSync);
             check(p.getCurrentProgram() == 43 && std::abs(get(p, "mix") - 64) < .02f, "preset menu loads creative sound while preserving THROW");
             presetMenu->setSelectedId(24, juce::sendNotificationSync);

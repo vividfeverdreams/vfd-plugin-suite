@@ -39,9 +39,11 @@ bool exactlyEqual(float first, float second)
 
 struct Checks {
     int failures = 0;
+    int count = 0;
 
     void require(bool condition, const juce::String& detail)
     {
+        ++count;
         if (!condition) {
             ++failures;
             std::cerr << "FAIL: " << detail << '\n';
@@ -395,7 +397,8 @@ void checkPersistenceAndPresets(Checks& checks)
             if (recipient.isParameterLocked(expectedParameterIds[i])) expected[i] = before[i];
         return expected;
     };
-    const juce::TemporaryFile fixture(".shifty");
+    const juce::TemporaryFile fixture(juce::File(__FILE__).getParentDirectory().getChildFile("scratch/fixture-"+juce::String(juce::Time::currentTimeMillis())+".shifty"));
+    fixture.getFile().getParentDirectory().createDirectory();
     checks.require(fixture.getFile().replaceWithData(session.getData(), session.getSize()),
                    "create isolated user-preset fixture");
     auto beforeLoad = valuesOf(recipient);
@@ -1026,7 +1029,7 @@ juce::MemoryBlock presetData(const juce::String& marker)
 
 void checkPresetLocationAndMigration(Checks& checks)
 {
-    const auto root = juce::File::getSpecialLocation(juce::File::tempDirectory)
+    const auto root = juce::File(__FILE__).getParentDirectory().getChildFile("scratch")
                           .getNonexistentChildFile("shifty-preset-root", "", false);
     checks.require(root.createDirectory().wasOk(), "create temporary user-data root");
     const auto legacy = root.getChildFile("SHIFTY").getChildFile("Presets");
@@ -1077,7 +1080,8 @@ void checkUserPresetUndo(Checks& checks)
     processor.loadFactoryPreset(2);
     const auto factory = valuesOf(processor);
     const auto factoryName = processor.currentPresetName();
-    const juce::TemporaryFile fixture(".shifty");
+    const juce::TemporaryFile fixture(juce::File(__FILE__).getParentDirectory().getChildFile("scratch/fixture-"+juce::String(juce::Time::currentTimeMillis())+".shifty"));
+    fixture.getFile().getParentDirectory().createDirectory();
     const auto data = presetData("Undoable User Preset");
     checks.require(fixture.getFile().replaceWithData(data.getData(), data.getSize()), "write user preset fixture");
     checks.require(processor.loadUserPreset(fixture.getFile()), "load user preset");
@@ -1143,7 +1147,7 @@ inline int runFeatureTests()
     checkUserPresetUndo(checks);
     checkAutomationStaysOutOfUndo(checks);
     if (checks.failures == 0)
-        std::cout << "SHIFTY feature tests passed.\n";
+        std::cout << "SHIFTY feature tests passed: " << checks.count << " checks.\n";
     else
         std::cerr << "SHIFTY feature tests failed: " << checks.failures << " checks.\n";
     return checks.failures == 0 ? 0 : 1;

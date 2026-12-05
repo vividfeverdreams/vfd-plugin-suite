@@ -16,6 +16,7 @@
 #include "TransportContinuityTests.h"
 #include "FeatureUiTests.h"
 #include "HostKeysRun.h"
+#include "AuditGuiTests.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <iostream>
 
@@ -67,6 +68,8 @@ int main(int argc, char* argv[])
 {
     try {
         juce::ScopedJuceInitialiser_GUI gui;
+        if (argc == 3 && juce::String(argv[1]) == "--audit-ui")
+            return backScratch::auditGui::run(juce::File(juce::String::fromUTF8(argv[2])));
         if (argc == 3 && juce::String(argv[1]) == "--export-presets") {
             backScratch::motionVersionTests::exportFactoryBank(juce::File(juce::String::fromUTF8(argv[2])));
             return 0;
@@ -174,8 +177,10 @@ int main(int argc, char* argv[])
                     || destination.getFileNameWithoutExtension().endsWith("-shapes-menu")) {
                     backScratch::interactionTests::click(editor, destination.getFileNameWithoutExtension().endsWith("-tools-menu")
                         ? Control::drawOptions : Control::shapes);
-                    backScratch::gridEditorInteractionTests::pumpMenuCallbacks();
-                    backScratch::processorTests::check(juce::Component::getCurrentlyModalComponent() != nullptr,
+                    // Observe it before JUCE's background-process focus timer dismisses it.
+                    backScratch::processorTests::check(backScratch::gridEditorInteractionTests::pumpMessagesUntil([] {
+                        return juce::Component::getCurrentlyModalComponent() != nullptr;
+                    }),
                         "release dropdown screenshot contains the actual open menu");
                 }
                 const auto snapshot = editor.createComponentSnapshot(editor.getLocalBounds());

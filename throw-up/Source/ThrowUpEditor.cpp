@@ -2,6 +2,9 @@
 #include "Presets.h"
 #include "BinaryData.h"
 #include "VfdInfo.h"
+#include "UiValueReader.h"
+#include "PresetSaveBackend.h"
+#include "ThrowUpSavePanel.h"
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -74,18 +77,15 @@ juce::String userPresetNameOf (const juce::File& file)
 }
 }
 
-class ThrowUpEditor::Skin final : public juce::LookAndFeel_V4
+class ThrowUpEditor::Skin final : public vfd::ui::MenuLookAndFeel
 {
 public:
     Skin (juce::Typeface::Ptr face, juce::Typeface::Ptr displayFace)
-        : typeface (face), displayTypeface (displayFace)
+        : vfd::ui::MenuLookAndFeel (panel, orange, face), typeface (face), displayTypeface (displayFace)
     {
-        setColour (juce::PopupMenu::backgroundColourId, panel);
         setColour (juce::PopupMenu::textColourId, cream);
-        setColour (juce::PopupMenu::highlightedBackgroundColourId, orange);
         setColour (juce::PopupMenu::highlightedTextColourId, ink);
-        setColour (juce::TooltipWindow::backgroundColourId, cream);
-        setColour (juce::TooltipWindow::textColourId, ink);
+        setColour (juce::TooltipWindow::textColourId, cream);
         setColour (juce::TooltipWindow::outlineColourId, amber);
         setColour (juce::TextEditor::backgroundColourId, panel);
         setColour (juce::TextEditor::textColourId, cream);
@@ -109,6 +109,7 @@ public:
         return font ((float) box.getHeight() * .68f, true);
     }
     juce::Font getPopupMenuFont() override { return font (17.0f); }
+    juce::Font getAlertWindowFont() override { return font (14.0f); }
     juce::Font getAlertWindowMessageFont() override { return font (16.0f); }
     juce::Font getAlertWindowTitleFont() override { return font (20.0f, true); }
     juce::Font getTextButtonFont (juce::TextButton&, int height) override { return font ((float) height * .6f); }
@@ -117,6 +118,7 @@ public:
         const int margin = juce::roundToInt ((float) box.getHeight() * .1f);
         label.setBounds (margin, 0, box.getWidth() - box.getHeight(), box.getHeight());
         label.setFont (getComboBoxFont (box));
+        label.setMinimumHorizontalScale (1.0f);
     }
     void drawComboBox (juce::Graphics& g, int width, int height, bool down,
                        int, int, int, int, juce::ComboBox& box) override
@@ -138,7 +140,10 @@ public:
     void drawButtonBackground (juce::Graphics& g, juce::Button& button,
                                const juce::Colour&, bool over, bool down) override
     {
-        const auto r = button.getLocalBounds().toFloat().reduced (.7f);
+        const auto r = (button.getProperties().contains ("artW")
+            ? juce::Rectangle<float> ((float) button.getProperties()["artX"], (float) button.getProperties()["artY"],
+                                      (float) button.getProperties()["artW"], (float) button.getProperties()["artH"])
+            : button.getLocalBounds().toFloat()).reduced (.7f);
         if (button.getName() == "Bypass") {
             const bool on = button.getToggleState();
             g.setColour (on ? juce::Colour (0xff783914) : juce::Colour (0xff582b17));
@@ -149,6 +154,7 @@ public:
             const float x = on ? r.getRight() - diameter - 3.5f : r.getX() + 3.5f;
             g.setGradientFill ({ cream, x, r.getY(), juce::Colour (0xffd8b98e), x, r.getBottom(), false });
             g.fillEllipse (x, r.getY() + 3.5f, diameter, diameter);
+            vfd::ui::paintHeld (g, r, down);
             return;
         }
         if (button.getProperties()["tab"]) {
@@ -162,35 +168,28 @@ public:
                 g.setColour (amber.withAlpha (.08f));
                 g.fillRoundedRectangle (r, 3.0f);
             }
+            vfd::ui::paintHeld (g, r, down);
             return;
         }
+        if (button.getProperties()["choice"]) { vfd::ui::paintHeld (g, r, down); return; }
         const bool lit = button.getToggleState();
-        g.setColour (down ? orange.withAlpha (.28f) : lit ? amber.withAlpha (.24f) : panel.withAlpha (over ? .8f : .45f));
+        g.setColour (lit ? amber.withAlpha (.24f) : panel.withAlpha (over ? .8f : .45f));
         g.fillRoundedRectangle (r, r.getHeight() * .2f);
         g.setColour (amber.withAlpha (lit || over || button.hasKeyboardFocus (true) ? .85f : .25f));
         g.drawRoundedRectangle (r, r.getHeight() * .2f, lit ? 1.5f : 1.0f);
+        vfd::ui::paintHeld (g, r, down);
     }
     void drawButtonText (juce::Graphics& g, juce::TextButton& button, bool, bool) override
     {
-        auto r = button.getLocalBounds().toFloat();
-        if (button.getProperties()["dice"]) {
-            // The random-preset key: a die showing five, in the arrows' cream and at their glyph
-            // height. It is laid out on a 12-unit grid (1 outline, 1 gap, 2 pip, ...) from a
-            // whole-pixel corner, so at 100% and below it lands exactly on the pixel grid. Pips are
-            // drawn a little over 2 units so a 2-pixel pip is as bright as the outline.
-            const float side = std::round (juce::jmax (12.0f, r.getHeight() * .44f)), unit = side / 12.0f;
-            const auto die = juce::Rectangle<float> (std::round (r.getCentreX() - side * .5f),
-                                                     std::round (r.getCentreY() - side * .5f), side, side);
-            const float stroke = unit, corner = 3.0f * unit;
-            g.setColour (cream.withAlpha (.14f));
-            g.fillRoundedRectangle (die, corner);
-            g.setColour (cream);
-            g.drawRoundedRectangle (die.reduced (stroke * .5f), corner - stroke * .5f, stroke);
-            const float pip = 2.4f * unit, offset = 3.0f * unit;
-            for (const auto& [dx, dy] : { std::pair (-1, -1), std::pair (1, -1), std::pair (0, 0), std::pair (-1, 1), std::pair (1, 1) })
-                g.fillEllipse (juce::Rectangle<float> (pip, pip).withCentre (die.getCentre() + juce::Point<float> ((float) dx, (float) dy) * offset));
+        auto r = button.getProperties().contains ("artW")
+            ? juce::Rectangle<float> ((float) button.getProperties()["artX"], (float) button.getProperties()["artY"],
+                                      (float) button.getProperties()["artW"], (float) button.getProperties()["artH"])
+            : button.getLocalBounds().toFloat();
+        if (button.getProperties()["shuffle"]) {
+            vfd::ui::drawShuffle (g, r.withSizeKeepingCentre (r.getHeight() * .6f, r.getHeight() * .6f), cream);
             return;
         }
+        if (button.getProperties()["choice"]) return; // screen paints the label/value/chevron
         const bool isBypass = button.getName() == "Bypass";
         if (isBypass) {
             const float thumbWidth = r.getHeight();
@@ -198,8 +197,10 @@ public:
             else r.removeFromLeft (thumbWidth);
         }
         const bool tab = button.getProperties()["tab"];
-        const float scale = isBypass ? .43f : tab ? .7f : button.getProperties()["small"] ? .56f : .78f;
-        g.setFont (font ((float) button.getHeight() * scale));
+        const float zoom = (float) button.getParentComponent()->getWidth() / baseWidth;
+        const float factor = isBypass ? .43f : tab ? .7f : button.getProperties()["small"] ? .56f : .78f;
+        // Use the painted cap, not the expanded mouse target, for the original type scale.
+        g.setFont (font (juce::jmax (10.0f * zoom, r.getHeight() * factor)));
         g.setColour (tab ? (button.getToggleState() ? amber : muted) : button.getToggleState() ? amber : cream);
         g.drawText (button.getButtonText(), r.reduced (2.0f, 0.0f), juce::Justification::centred);
     }
@@ -214,9 +215,19 @@ public:
     std::function<void()> beforePopup;
     void showPopup() override
     {
+        if (popupOpen) return;
         if (beforePopup) beforePopup();
-        juce::ComboBox::showPopup();
+        auto menu = *getRootMenu();
+        menu.setLookAndFeel (&getLookAndFeel());
+        popupOpen = true;
+        // hidePopup() clears ComboBox's own "menu showing" flag. Without it a mouse
+        // click never opens the menu again after the first time.
+        menu.showMenuAsync (vfd::ui::menuOptions (*this), [safe = juce::Component::SafePointer<PresetBox> (this)] (int) {
+            if (safe) { safe->popupOpen = false; safe->hidePopup(); }
+        });
     }
+private:
+    bool popupOpen = false;
 };
 
 // A cream molded key on the lower board strip, matching the INFO key, with a status LED.
@@ -237,8 +248,8 @@ public:
         g.setColour (juce::Colours::black.withAlpha (.35f));
         g.fillRoundedRectangle (r.translated (0.0f, 2.0f), radius);
         const bool pressed = down || pressedNow;
-        g.setGradientFill ({ pressed ? juce::Colour (0xffe9d2b2) : cream, r.getX(), r.getY(),
-                             pressed ? juce::Colour (0xffc9a77c) : juce::Colour (0xffd8b98e), r.getX(), r.getBottom(), false });
+        g.setGradientFill ({ cream, r.getX(), r.getY(),
+                             juce::Colour (0xffd8b98e), r.getX(), r.getBottom(), false });
         g.fillRoundedRectangle (r, radius);
         g.setColour (ink.withAlpha (over || hasKeyboardFocus (true) ? .95f : .6f));
         g.drawRoundedRectangle (r, radius, 1.6f);
@@ -255,6 +266,7 @@ public:
         g.setFont (juce::Font (juce::FontOptions (typeface).withHeight (r.getHeight() * .36f)));
         g.drawText (getButtonText(), r.withTrimmedLeft (ledBounds.getRight() - r.getX() + 4.0f).withTrimmedRight (6.0f),
                     juce::Justification::centred, false);
+        vfd::ui::paintHeld (g, r, pressed, radius);
     }
     void mouseDown (const juce::MouseEvent& e) override
     {
@@ -289,28 +301,43 @@ private:
 
 struct ThrowUpEditor::Control
 {
+    explicit Control (throwup::ui::ValueEditClicks& clicks) : value (slider, clicks) {}
     juce::String id, title;
     juce::Rectangle<float> hit, readout;
     bool physical = false, large = false;
     int page = -1; // -1: always visible (plate knobs, Output)
-    struct FineSlider final : juce::Slider {
-        int normalSensitivity = 180;
+    struct FineSlider final : vfd::ui::FineSlider {
         void paint (juce::Graphics&) override {}
-        void mouseDown (const juce::MouseEvent& event) override {
-            setMouseDragSensitivity (normalSensitivity * (event.mods.isShiftDown() ? 5 : 1));
-            juce::Slider::mouseDown (event);
+        double axis (const juce::MouseEvent& e) const { return (getSliderStyle() == juce::Slider::RotaryHorizontalVerticalDrag ? e.position.x : 0.0f) - e.position.y; }
+        void mouseDown (const juce::MouseEvent& e) override {
+            if (! isEnabled() || e.mods.isPopupMenu()) return;
+            fine.begin (axis (e), valueToProportionOfLength (getValue()));
+            gesture = std::make_unique<juce::Slider::ScopedDragNotification> (*this);
         }
-        void focusGained (juce::Component::FocusChangeType) override {
-            if (auto* parent = getParentComponent()) parent->repaint();
+        void mouseDrag (const juce::MouseEvent& e) override {
+            if (gesture) setValue (proportionOfLengthToValue (fine.drag (axis (e), e.mods.isShiftDown(), pixelsForFullRange)), juce::sendNotificationSync);
         }
-        void focusLost (juce::Component::FocusChangeType) override {
-            if (auto* parent = getParentComponent()) parent->repaint();
-        }
+        void mouseUp (const juce::MouseEvent&) override { gesture.reset(); }
+        void modifierKeysChanged (const juce::ModifierKeys&) override {} // never enter JUCE unbounded-pointer recovery
+        vfd::ui::FineDrag fine;
+        std::unique_ptr<juce::Slider::ScopedDragNotification> gesture;
     } slider;
+    juce::TextButton choice;
+    bool isChoice = false;
     struct ValueLabel final : juce::Label, private juce::Timer {
-        explicit ValueLabel (juce::Slider& s) : slider (s) {}
+        ValueLabel (juce::Slider& s, throwup::ui::ValueEditClicks& clicks) : slider (s), editClicks (clicks) {}
+        // Paint number and unit as one Chakra Petch string, preserving the original
+        // centring and spacing. Editing and drag/focus handling remain independent.
+        void paint (juce::Graphics& g) override {
+            if (isBeingEdited()) { juce::Label::paint (g); return; }
+            g.setColour (findColour (juce::Label::textColourId));
+            g.setFont (getFont());
+            g.drawText (getText(), getLocalBounds().toFloat(), getJustificationType(), false);
+        }
         void mouseDown (const juce::MouseEvent& event) override {
             stopTimer();
+            forwarding = false;
+            if (! editClicks.canStartEditing (juce::Desktop::getInstance().getMouseButtonClickCounter())) return;
             forwarding = event.getNumberOfClicks() == 1 && ! event.mods.isPopupMenu();
             if (forwarding) slider.mouseDown (event.getEventRelativeTo (&slider));
             else if (! resetOnDoubleClick) juce::Label::mouseDown (event);
@@ -320,6 +347,7 @@ struct ThrowUpEditor::Control
             else if (! resetOnDoubleClick) juce::Label::mouseDrag (event);
         }
         void mouseUp (const juce::MouseEvent& event) override {
+            if (! editClicks.canStartEditing (juce::Desktop::getInstance().getMouseButtonClickCounter())) return;
             if (forwarding) {
                 slider.mouseUp (event.getEventRelativeTo (&slider));
                 // A box-style value (Output) opens text entry on a plain click,
@@ -333,23 +361,50 @@ struct ThrowUpEditor::Control
             forwarding = false;
         }
         void mouseDoubleClick (const juce::MouseEvent& event) override {
-            if (! resetOnDoubleClick) { juce::Label::mouseDoubleClick (event); return; }
             stopTimer();
+            if (! editClicks.canStartEditing (juce::Desktop::getInstance().getMouseButtonClickCounter())) return;
+            if (! resetOnDoubleClick) { juce::Label::mouseDoubleClick (event); return; }
             slider.mouseDoubleClick (event.getEventRelativeTo (&slider));
         }
         void timerCallback() override {
             stopTimer();
             // A second click elsewhere during the double-click delay cancels
             // the pending edit instead of letting it take focus afterwards.
-            if (clickCounterAtRelease == juce::Desktop::getInstance().getMouseButtonClickCounter()) showEditor();
+            if (clickCounterAtRelease == juce::Desktop::getInstance().getMouseButtonClickCounter()
+                && editClicks.canStartEditing (clickCounterAtRelease)) showEditor();
+        }
+        std::function<bool(const juce::String&)> validInput;
+        void textEditorReturnKeyPressed (juce::TextEditor& e) override {
+            if (validInput && ! validInput (e.getText())) {
+                e.setColour (juce::TextEditor::outlineColourId, juce::Colours::orangered);
+                e.setTooltip ("Enter a number with the displayed unit.");
+                return;
+            }
+            juce::Label::textEditorReturnKeyPressed (e);
+        }
+        void inputAttemptWhenModal() override {
+            // Label routes an outside click through its Return handler before
+            // HostKeys sees the click. Invalid Return must keep typing open,
+            // but clicking away must always close the field and release keys.
+            if (auto* e = getCurrentTextEditor()) {
+                // The same click may later deliver mouseDoubleClick to another
+                // readout, or arm Output's delayed editor. Keep it a dismissal.
+                editClicks.dismissedByClick (juce::Desktop::getInstance().getMouseButtonClickCounter());
+                hideEditor (validInput && ! validInput (e->getText()));
+            }
+        }
+        void textEditorFocusLost (juce::TextEditor& e) override {
+            if (validInput && ! validInput (e.getText())) { hideEditor (true); return; }
+            juce::Label::textEditorFocusLost (e);
         }
         juce::Slider& slider;
+        throwup::ui::ValueEditClicks& editClicks;
         bool forwarding = false;
         int clickCounterAtRelease = 0;
         // When the value label covers the whole control, double-click resets
         // like a knob and a single click types a value.
         bool resetOnDoubleClick = false;
-    } value { slider };
+    } value;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
 };
 
@@ -360,6 +415,7 @@ ThrowUpEditor::ThrowUpEditor (ThrowUpProcessor& p)
       skin (std::make_unique<Skin> (normalTypeface, titleTypeface))
 {
     setLookAndFeel (skin.get());
+    tooltips = std::make_unique<vfd::ui::Tooltips> (*skin);
     setOpaque (true);
     addControl ("mix", "THROW", "Adds pure reverb over your original bass. Dry stays at full level. 0% adds no reverb; 100% adds the full wet return. Automate THROW in your DAW, or use the THROW! key, MIDI or Auto-catch.",
                 { 400, 616, 320, 320 }, { 445, 947, 230, 51 }, true, true);
@@ -386,16 +442,16 @@ ThrowUpEditor::ThrowUpEditor (ThrowUpProcessor& p)
     addPageControl ("releaseSync", "SYNC", "Locks the release to the host tempo instead of milliseconds.", Page::trigger, 4);
     addPageControl ("catchLevel", "CATCH", "Auto-catch threshold: a phrase louder than this that then stops for 60 ms opens a throw.", Page::trigger, 5);
     // SPACE page.
-    addPageControl ("predelaySync", "PRE SYNC", "Locks the pre-delay to the host tempo (ms uses the PRE-DELAY knob).", Page::space, 0);
+    addPageControl ("predelaySync", "PRE SYNC", "Syncs the pre-delay to the host tempo. Off uses the PRE-DELAY knob.", Page::space, 0);
     addPageControl ("predelayFeel", "FEEL", "Straight, dotted or triplet synced pre-delay.", Page::space, 1);
     addPageControl ("swell", "SWELL", "A reverse-style swell: the reverb rises through each cycle and cuts on the grid line, into the drop.", Page::space, 2);
     addPageControl ("shimmer", "SHIMMER", "Feeds part of the tail through a pitch shifter, so the reverb climbs or falls in pitch.", Page::space, 3);
     addPageControl ("shimmerPitch", "PITCH", "Shimmer interval: an octave or a fourth down, a fifth or an octave up.", Page::space, 4);
     // MIX page.
     addPageControl ("returnTrim", "RETURN", "Trims the wet return only (the dry is untouched). Use it to tame loud throws.", Page::mix, 0);
-    addPageControl ("duckSource", "DUCK SRC", "What Duck listens to: the dry input, or the external sidechain input (route a kick or snare to it in your DAW).", Page::mix, 1);
-    addPageControl ("duckRelease", "DUCK REL", "How fast the tail returns after the ducking source stops.", Page::mix, 2);
-    addPageControl ("duckThreshold", "DUCK THR", "Latest sound: the level above which Duck reaches its full depth.", Page::mix, 3);
+    addPageControl ("duckSource", "DUCK FROM", "What Duck listens to: the dry input, or the external sidechain input (route a kick or snare to it in your DAW).", Page::mix, 1);
+    addPageControl ("duckRelease", "DUCK RETURN", "How fast the tail returns after the ducking source stops.", Page::mix, 2);
+    addPageControl ("duckThreshold", "DUCK LEVEL", "Latest sound: the level above which Duck reaches its full depth.", Page::mix, 3);
     addControl ("output", "OUTPUT", "Final output level, from -18 to +6 dB.",
                 juce::Rectangle<float> (2.0f * outputSocketRadius, 2.0f * outputSocketRadius).withCentre (outputKnobCentre),
                 outputValueBounds, true);
@@ -434,20 +490,20 @@ ThrowUpEditor::ThrowUpEditor (ThrowUpProcessor& p)
     next.setTooltip ("Next preset in this bank. THROW and Output stay where you set them.");
     previous.onClick = [this] { stepPreset (-1); };
     next.onClick = [this] { stepPreset (1); };
-    // The dice key, first in the arrows' cluster. Its face is drawn as a die, so the
-    // accessible name comes from the title.
+    // Saved-preset shuffle, separate from generation (THROW-UP has no generator).
     randomKey.setName ("Random preset");
     randomKey.setTitle ("Random preset");
-    randomKey.getProperties().set ("dice", true);
-    randomKey.setTooltip ("Random preset: loads a different room from the factory folders or your user presets "
-                          "(on a 0.1.5 room, another 0.1.5 room). THROW and Output stay where you set them.");
+    randomKey.getProperties().set ("shuffle", true);
+    randomKey.setTooltip ("Load a different saved preset from factory and USER. THROW and Output stay where you set them.");
     randomKey.onClick = [this] { loadRandomPreset(); };
     bypass.setClickingTogglesState (true);
     bypass.setTooltip ("Bypass the effect. The dry input passes through unchanged.");
     bypassAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (pluginProcessor.apvts, "bypass", bypass);
     saveKey.setName ("Save preset");
     saveKey.setTooltip ("Save the current room as a user preset, in a folder you choose or create.");
-    saveKey.onClick = [this] { openSaveDialog(); };
+    saveKey.onClick = [this] {
+        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<ThrowUpEditor> (this)] { if (safe) safe->openSaveDialog(); });
+    };
     slotA.setName ("Compare A"); slotB.setName ("Compare B");
     slotA.setTooltip ("A/B compare: slot A. Switching keeps THROW, Output and Bypass.");
     slotB.setTooltip ("A/B compare: slot B. The first switch copies A, so you can tweak B and compare.");
@@ -458,21 +514,19 @@ ThrowUpEditor::ThrowUpEditor (ThrowUpProcessor& p)
     noteRoomsKey.setTooltip ("MIDI mode: each note also picks a factory room (C1 = the first room).");
     keyAttachments.push_back (std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (pluginProcessor.apvts, "noteRooms", noteRoomsKey));
     soundKey.setName ("Sound version");
-    soundKey.setTooltip ("Switch between the 0.1.5 sound (kept for older projects) and the latest sound. Undoable.");
+    soundKey.setTooltip ("Choose CURRENT or ORIGINAL sound. This changes the sound only when you choose it; saved projects keep their engine.");
     soundKey.onClick = [this] {
-        const bool toLatest = pluginProcessor.getSoundVersion() == throwup::SoundVersion::v015;
-        auto* window = new juce::AlertWindow (toLatest ? "USE THE LATEST SOUND?" : "GO BACK TO THE 0.1.5 SOUND?",
-            toLatest ? "This project plays with the 0.1.5 sound. The latest sound has an accurate low cut, real Grit saturation, "
-                       "Duck in decibels and a recalibrated return, so it will sound different. You can switch back at any time, "
-                       "and your DAW's undo reverses it."
-                     : "The 0.1.5 tone, Grit, Duck and return level will be used again, exactly as 0.1.5 played them.",
-            juce::MessageBoxIconType::NoIcon, this);
-        window->addButton (toLatest ? "Use latest" : "Use 0.1.5", 1, juce::KeyPress (juce::KeyPress::returnKey));
-        window->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
-        showDialog (window, [this, toLatest] (int result) {
-            if (result != 1) return;
-            pluginProcessor.setSoundVersion (toLatest ? throwup::SoundVersion::latest : throwup::SoundVersion::v015);
-            updateKeys(); repaint();
+        juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<ThrowUpEditor> (this)] {
+            if (! safe) return;
+            juce::PopupMenu menu; menu.setLookAndFeel (safe->skin.get());
+            const bool original = safe->pluginProcessor.getSoundVersion() == throwup::SoundVersion::v015;
+            menu.addItem (1, vfd::ui::words::current, true, ! original);
+            menu.addItem (2, vfd::ui::words::original, true, original);
+            menu.showMenuAsync (vfd::ui::menuOptions (safe->soundKey), [safe] (int choice) {
+                if (! safe || choice == 0) return;
+                safe->pluginProcessor.setSoundVersion (choice == 1 ? throwup::SoundVersion::latest : throwup::SoundVersion::v015);
+                safe->inputWake(); safe->updateKeys();
+            });
         });
     };
     for (auto* button : { &previous, &next, &randomKey, &bypass, &saveKey, &slotA, &slotB, &noteRoomsKey, &soundKey }) {
@@ -500,11 +554,13 @@ ThrowUpEditor::ThrowUpEditor (ThrowUpProcessor& p)
     keyAttachments.push_back (std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (pluginProcessor.apvts, "freeze", *freezeKey));
     safeKey = std::make_unique<KeyButton> ("SAFE", normalTypeface);
     safeKey->setButtonText ("SAFE");
+    safeKey->setTitle ("Safe clip");
     safeKey->setClickingTogglesState (true);
     safeKey->setTooltip ("Safe clip: a soft clip on the whole output (dry and wet) that never exceeds 0 dBFS. Off by default.");
     keyAttachments.push_back (std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (pluginProcessor.apvts, "safeClip", *safeKey));
     sendKey = std::make_unique<KeyButton> ("SEND", normalTypeface);
     sendKey->setButtonText ("SEND");
+    sendKey->setTitle ("Send mode");
     sendKey->setTooltip ("Send mode: removes the dry signal, for a return track. THROW then sets the reverb level.");
     sendKey->ledLit = [this] { return pluginProcessor.apvts.getRawParameterValue ("dry")->load() < .5f; };
     sendKey->onClick = [this] {
@@ -521,6 +577,45 @@ ThrowUpEditor::ThrowUpEditor (ThrowUpProcessor& p)
     bypass.setButtonText (bypass.getToggleState() ? "ON" : "OFF");
     const auto infoTheme = vfd::themeFor ("THROW-UP");
     infoButton = std::make_unique<vfd::InfoButton> (infoTheme, normalTypeface);
+    infoButton->paintKey = [this, infoTheme] (juce::Graphics& g, juce::Rectangle<float> bounds, bool over, bool down) {
+        // Keep the BEFORE molded seat and lettering; the shared button owns its
+        // update light and behaviour. Restore coordinates before it paints the light.
+        const juce::Graphics::ScopedSaveState savedState (g);
+        const auto scale = juce::jmin (bounds.getWidth() / 96.0f, bounds.getHeight() / 38.0f);
+        g.addTransform (juce::AffineTransform::scale (scale).translated (
+            bounds.getX() + (bounds.getWidth() - 96.0f * scale) * 0.5f,
+            bounds.getY() + (bounds.getHeight() - 38.0f * scale) * 0.5f));
+        const juce::Rectangle<float> socket (1, 1, 94, 36);
+        g.setColour (juce::Colours::black.withAlpha (0.44f));
+        g.fillRoundedRectangle (socket.translated (0, 1), 11);
+        g.setGradientFill (juce::ColourGradient (infoTheme.socket.darker (0.5f), 0, 1,
+                                               infoTheme.socket.brighter (0.32f), 0, 37, false));
+        g.fillRoundedRectangle (socket, 10);
+        g.setColour (infoTheme.accent.withAlpha (0.25f));
+        g.drawRoundedRectangle (socket.reduced (0.5f), 10, 0.8f);
+        g.setColour (juce::Colours::black.withAlpha (0.73f));
+        g.fillRoundedRectangle ({ 5, 4, 86, 29 }, 8);
+        const auto cap = juce::Rectangle<float> (7, down ? 7.0f : 5.0f, 82, 26);
+        if (! down) {
+            g.setColour (infoTheme.keyBottom.darker (0.7f));
+            g.fillRoundedRectangle (cap.translated (0, 3), 7);
+        }
+        const auto top = over ? infoTheme.keyTop.brighter (0.12f) : infoTheme.keyTop;
+        g.setGradientFill (juce::ColourGradient (top, 0, cap.getY(), infoTheme.keyBottom,
+                                               0, cap.getBottom(), false));
+        g.fillRoundedRectangle (cap, 7);
+        g.setColour (juce::Colours::white.withAlpha (down ? 0.30f : 0.75f));
+        g.drawRoundedRectangle (cap.reduced (0.65f), 6.2f, 0.8f);
+        g.setColour (infoTheme.accent.withAlpha (0.24f));
+        g.drawHorizontalLine (static_cast<int> (cap.getBottom() - 2), 15, 81);
+        g.setFont (vfd::font (normalTypeface, 12.5f).withExtraKerningFactor (0.16f));
+        g.setColour (infoTheme.keyInk);
+        g.drawText ("INFO", cap.translated (0, -0.3f), juce::Justification::centred, false);
+        if (infoButton->hasKeyboardFocus (true)) {
+            g.setColour (infoTheme.accent);
+            g.drawRoundedRectangle (socket.reduced (0.5f), 10, 1.5f);
+        }
+    };
     infoButton->setName ("INFO");
     infoOverlay = std::make_unique<vfd::InfoOverlay> ("THROW-UP", infoTheme,
         BinaryData::VfdLogo_svg, BinaryData::VfdLogo_svgSize, normalTypeface);
@@ -538,7 +633,16 @@ ThrowUpEditor::ThrowUpEditor (ThrowUpProcessor& p)
     sizeReady = true;
     showPage (Page::room);
     updateKeys();
-    startTimerHz (24);
+    status.setName ("Preset status");
+    status.setColour (juce::Label::textColourId, muted);
+    status.setMinimumHorizontalScale (1);
+    status.setInterceptsMouseClicks (true, false);
+    status.setWantsKeyboardFocus (false);
+    addAndMakeVisible (status);
+    for (auto* key : { &randomKey, &saveKey }) vfd::ui::openMenuOnPress (*key);
+    vfd::ui::openMenuOnPress (soundKey);
+    captureUserBaseline();
+    startTimer (33);
     visibilityWatcher = std::make_unique<VisibilityWatcher> (*this);
     hostKeys.apply();
 }
@@ -546,12 +650,9 @@ ThrowUpEditor::ThrowUpEditor (ThrowUpProcessor& p)
 ThrowUpEditor::~ThrowUpEditor()
 {
     stopTimer();
+    if (saveWindow) saveWindow->exitModalState (0);
+    tooltips.reset();
     throwKey->releasePress();
-    if (dialog != nullptr) {
-        // The dialog uses this editor's look-and-feel: detach and close it first.
-        dialog->setLookAndFeel (nullptr);
-        dialog->exitModalState (0);
-    }
     bypassAttachment.reset();
     keyAttachments.clear();
     controls.clear();
@@ -561,12 +662,16 @@ ThrowUpEditor::~ThrowUpEditor()
 void ThrowUpEditor::visibilityChanged()
 {
     if (! isShowing() && throwKey != nullptr) throwKey->releasePress();
+    startTimer (idlePolicy.pollIntervalMs (isShowing()));
 }
 
 juce::String ThrowUpEditor::valueText (const juce::String& id, double value) const
 {
-    if (auto* choiceParameter = dynamic_cast<juce::AudioParameterChoice*> (pluginProcessor.apvts.getParameter (id)))
-        return choiceParameter->choices[juce::jlimit (0, choiceParameter->choices.size() - 1, juce::roundToInt (value))];
+    if (auto* choiceParameter = dynamic_cast<juce::AudioParameterChoice*> (pluginProcessor.apvts.getParameter (id))) {
+        const int index = juce::jlimit (0, choiceParameter->choices.size() - 1, juce::roundToInt (value));
+        if ((id == "releaseSync" || id == "predelaySync") && index == 0) return "Off";
+        return choiceParameter->choices[index];
+    }
     if (id == "decay") return juce::String (value, 2) + " s";
     if (id == "predelay") return juce::String (value, 1) + " ms";
     if (id == "lowCut" || id == "highCut")
@@ -591,15 +696,14 @@ void ThrowUpEditor::addControl (const char* id, const char* title, const char* t
                                 juce::Rectangle<float> hit, juce::Rectangle<float> readout,
                                 bool physical, bool large, int controlPage)
 {
-    auto c = std::make_unique<Control>();
+    auto c = std::make_unique<Control> (valueEditClicks);
     c->id = id; c->title = title; c->physical = physical; c->large = large; c->page = controlPage;
     c->hit = hit; c->readout = readout;
     c->slider.setName (title);
     c->slider.setSliderStyle (physical ? juce::Slider::RotaryVerticalDrag : juce::Slider::RotaryHorizontalVerticalDrag);
     c->slider.setRotaryParameters (startAngle, endAngle, true);
     c->slider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-    c->slider.normalSensitivity = large ? 360 : 180;
-    c->slider.setMouseDragSensitivity (c->slider.normalSensitivity);
+    c->slider.pixelsForFullRange = large ? 360 : 180;
     c->slider.setVelocityModeParameters (1.0, 1, 0.0, false);
     c->slider.setScrollWheelEnabled (false);
     c->slider.setTooltip (juce::String (tooltip) + " Hold Shift for fine adjustment. Double-click the control to reset; double-click its value to type a number.");
@@ -618,6 +722,7 @@ void ThrowUpEditor::addControl (const char* id, const char* title, const char* t
     c->value.setColour (juce::Label::backgroundWhenEditingColourId, panel);
     c->value.setColour (juce::Label::outlineWhenEditingColourId, amber);
     c->value.setEditable (false, true, false);
+    c->value.setMinimumHorizontalScale (1);
     c->value.setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
     // Output's value also works as a box: drag it, double-click to reset like the knob, click to type.
     c->value.resetOnDoubleClick = c->id == "output";
@@ -629,50 +734,74 @@ void ThrowUpEditor::addControl (const char* id, const char* title, const char* t
     c->slider.onValueChange = [this, control] {
         if (! control->value.isBeingEdited())
             control->value.setText (valueText (control->id, control->slider.getValue()), juce::dontSendNotification);
-        repaint();
+        inputWake();
+        if (control->physical) repaint (scaled (control->hit.expanded (40).getUnion (control->readout)));
+        else repaint (scaled (control->hit.expanded (5)));
+        updatePresetDisplay();
     };
-    c->value.onEditorShow = [control] {
+    c->value.onEditorShow = [this, control] {
         if (auto* editor = control->value.getCurrentTextEditor()) {
-            editor->setText (control->value.getText(), false);
+            editor->setText (valueText (control->id, control->slider.getValue()), false);
             editor->selectAll();
         }
     };
     c->value.onTextChange = [this, control] {
-        const auto typed = control->value.getText().trim();
         auto* parameter = pluginProcessor.apvts.getParameter (control->id);
-        double v = typed.getDoubleValue();
-        bool valid = std::isfinite (v) && typed.containsAnyOf ("0123456789");
-        if (auto* choiceParameter = dynamic_cast<juce::AudioParameterChoice*> (parameter)) {
-            // Choices accept their name ("1/8", "Dotted", "+12") or their number.
-            const int index = choiceParameter->choices.indexOf (typed, true);
-            valid = index >= 0;
-            if (! valid)
-                for (int i = 0; i < choiceParameter->choices.size() && ! valid; ++i)
-                    if (choiceParameter->choices[i].startsWithIgnoreCase (typed) && typed.isNotEmpty()) { v = i; valid = true; }
-            if (index >= 0) v = index;
-        }
-        if ((control->id == "lowCut" || control->id == "highCut") && typed.containsIgnoreCase ("k")) v *= 1000.0;
-        if (valid) {
+        const auto parsed = throwup::ui::readValue (control->value.getText(), parameter->getLabel());
+        if (parsed) {
             parameter->beginChangeGesture();
-            parameter->setValueNotifyingHost (parameter->convertTo0to1 ((float) juce::jlimit (control->slider.getMinimum(), control->slider.getMaximum(), v)));
+            parameter->setValueNotifyingHost (parameter->convertTo0to1 ((float) juce::jlimit (control->slider.getMinimum(), control->slider.getMaximum(), *parsed)));
             parameter->endChangeGesture();
         }
         control->value.setText (valueText (control->id, control->slider.getValue()), juce::dontSendNotification);
     };
+    c->value.validInput = [this, control] (const juce::String& typed) {
+        return throwup::ui::readValue (typed, pluginProcessor.apvts.getParameter (control->id)->getLabel()).has_value();
+    };
+    c->isChoice = dynamic_cast<juce::AudioParameterChoice*> (pluginProcessor.apvts.getParameter (id)) != nullptr;
+    if (c->isChoice) {
+        c->choice.setName (juce::String (title) + " choices");
+        c->choice.getProperties().set ("choice", true);
+        c->choice.setTooltip (juce::String (tooltip) + " Click to choose.");
+        c->choice.setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        vfd::ui::openMenuOnPress (c->choice);
+        c->choice.onClick = [this, control] {
+            // Defer so the initiating mouse handler finishes before creating a native menu.
+            juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<ThrowUpEditor> (this), control] {
+                if (! safe) return;
+                auto* parameter = dynamic_cast<juce::AudioParameterChoice*> (safe->pluginProcessor.apvts.getParameter (control->id));
+                juce::PopupMenu menu; menu.setLookAndFeel (safe->skin.get());
+                for (int i = 0; i < parameter->choices.size(); ++i)
+                    menu.addItem (i + 1, safe->valueText (control->id, i), true, parameter->getIndex() == i);
+                menu.showMenuAsync (vfd::ui::menuOptions (control->choice).withInitiallySelectedItem (parameter->getIndex() + 1), [safe, control] (int result) {
+                    if (! safe || result == 0) return;
+                    auto* p = safe->pluginProcessor.apvts.getParameter (control->id);
+                    p->beginChangeGesture(); p->setValueNotifyingHost (p->convertTo0to1 ((float) (result - 1))); p->endChangeGesture();
+                    safe->inputWake();
+                });
+            });
+        };
+        addAndMakeVisible (c->choice);
+        c->slider.setInterceptsMouseClicks (false, false);
+        c->value.setInterceptsMouseClicks (false, false);
+    }
     addAndMakeVisible (c->slider); addAndMakeVisible (c->value);
     controls.push_back (std::move (c));
 }
 
 void ThrowUpEditor::showPage (Page newPage)
 {
+    inputWake();
     page = newPage;
     for (size_t i = 0; i < pageTabs.size(); ++i)
         pageTabs[i].setToggleState (static_cast<int> (i) == static_cast<int> (page), juce::dontSendNotification);
     for (const auto& c : controls) {
         const bool visible = c->page < 0 || c->page == static_cast<int> (page);
-        c->slider.setVisible (visible);
-        c->value.setVisible (visible);
+        c->slider.setVisible (visible && ! c->isChoice);
+        c->value.setVisible (visible && ! c->isChoice);
+        c->choice.setVisible (visible && c->isChoice);
     }
+    status.setBounds (scaled ({ 190, 421, page == Page::trigger ? 560.0f : page == Page::mix ? 490.0f : 740.0f, 32 }));
     noteRoomsKey.setVisible (page == Page::trigger);
     soundKey.setVisible (page == Page::mix);
     repaint();
@@ -686,6 +815,7 @@ void ThrowUpEditor::rebuildPresetMenu()
     const auto addPreset = [this] (juce::PopupMenu& menu, int index) {
         juce::PopupMenu::Item entry (throwup::factoryPresets()[(size_t) index].name);
         entry.setID (index + 1);
+        entry.setTicked (pluginProcessor.getUserPresetName().isEmpty() && pluginProcessor.getCurrentProgram() == index);
         // ComboBox only reports a changed ID. The item action also runs
         // when the current room is chosen again, which reverts its edits.
         entry.setAction ([safe = juce::Component::SafePointer<ThrowUpEditor> (this), index] {
@@ -716,8 +846,9 @@ void ThrowUpEditor::rebuildPresetMenu()
         userPresetFiles.push_back (file);
         juce::PopupMenu::Item entry (file.getFileNameWithoutExtension());
         entry.setID (id);
+        entry.setTicked (file == browsedUserPreset || (browsedUserPreset == juce::File() && userPresetNameOf (file) == pluginProcessor.getUserPresetName()));
         entry.setAction ([safe = juce::Component::SafePointer<ThrowUpEditor> (this), file] {
-            if (safe != nullptr) safe->selectUserPreset (file);
+            if (safe != nullptr) safe->selectUserPreset (file, true);
         });
         menu.addItem (std::move (entry));
     };
@@ -730,73 +861,57 @@ void ThrowUpEditor::rebuildPresetMenu()
         for (const auto& file : folder.files) addUser (submenu, file);
         user.addSubMenu (folder.name, submenu);
     }
-    if (user.getNumItems() == 0) user.addSectionHeader ("No user presets yet - use SAVE");
-    root->addSubMenu ("User", user);
+    if (user.getNumItems() == 0) user.addItem (9999, "No saved presets yet", false);
+    root->addSubMenu ("USER", user);
+    root->addSeparator();
+    root->addItem ("Save preset...", [safe = juce::Component::SafePointer<ThrowUpEditor> (this)] { if (safe) safe->openSaveDialog(); });
+    root->addItem ("Show presets folder", [] { vfd::ui::revealPresetFolder (ThrowUpProcessor::userPresetRoot()); });
     visiblePreset = -1;
     updatePresetDisplay();
 }
 
 void ThrowUpEditor::openSaveDialog()
 {
-   #if JUCE_MAC
-    const juce::String presetFolder = "Application Support/THROW-UP/Presets";
-   #else
-    const auto presetFolder = ThrowUpProcessor::userPresetRoot().getFullPathName();
-   #endif
-    auto* window = new juce::AlertWindow ("SAVE PRESET", "Saved to " + presetFolder + ". Existing presets are never replaced.",
-                                          juce::MessageBoxIconType::NoIcon, this);
-    window->setLookAndFeel (skin.get());
+    if (saveWindow) { saveWindow->toFront (true); return; }
     const auto current = pluginProcessor.getUserPresetName().isNotEmpty() ? pluginProcessor.getUserPresetName()
-        : juce::String (throwup::factoryPresets()[(size_t) juce::jlimit (0, pluginProcessor.getNumPrograms() - 1, pluginProcessor.getCurrentProgram())].name);
-    window->addTextEditor ("name", current + (modified ? " edit" : ""), "Name");
-    juce::StringArray folders;
-    for (const auto& folder : ThrowUpProcessor::userPresetRoot().findChildFiles (juce::File::findDirectories, false))
-        folders.add (folder.getFileName());
-    folders.sort (true);
-    folders.add ("New folder...");
-    window->addComboBox ("folder", folders, "Folder");
-    window->addTextEditor ("newFolder", "My Throws", "New folder name");
-    window->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
-    window->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
-    showDialog (window, [this, window] (int result) {
-        if (result != 1) return;
-        auto* box = window->getComboBoxComponent ("folder");
-        auto folder = box->getText();
-        if (box->getSelectedItemIndex() == box->getNumItems() - 1 || folder.isEmpty())
-            folder = window->getTextEditorContents ("newFolder");
-        const auto saved = pluginProcessor.saveUserPreset (folder, window->getTextEditorContents ("name"));
-        rebuildPresetMenu();
-        repaint();
-        if (saved == juce::File()) {
-            auto* failed = new juce::AlertWindow ("PRESET NOT SAVED", "THROW-UP could not write to its presets folder.",
-                                                  juce::MessageBoxIconType::NoIcon, this);
-            failed->addButton ("OK", 0, juce::KeyPress (juce::KeyPress::returnKey));
-            juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<ThrowUpEditor> (this), failed] {
-                if (safe != nullptr) safe->showDialog (failed, nullptr); else delete failed;
-            });
+        : juce::String (throwup::factoryPresets()[(size_t) pluginProcessor.getCurrentProgram()].name);
+    // Capture once: MIDI room changes while naming cannot change the saved subject.
+    const auto snapshot = pluginProcessor.userPresetBytes (current);
+    auto body = std::make_unique<throwup::ui::PresetSavePanel> (throwup::ui::saveBackend ({}, snapshot), current, normalTypeface, titleTypeface);
+    auto* panelBody = body.get();
+    panelBody->nameEditor().setName ("Preset name");
+    panelBody->setFolderField ("My Throws", [snapshot] (const juce::String& folder) { return throwup::ui::saveBackend (folder, snapshot); });
+    panelBody->folderEditor().setName ("Preset folder");
+    panelBody->folderEditor().setTooltip ("Folder inside THROW-UP/Presets. Enter an existing folder name or a new one; leave empty for the presets root.");
+    panelBody->applyEditorScale ((float) getWidth() / baseWidth);
+    juce::DialogWindow::LaunchOptions options;
+    options.dialogTitle = "Save preset"; options.dialogBackgroundColour = panel;
+    options.useNativeTitleBar = true; options.resizable = false; options.escapeKeyTriggersCloseButton = true;
+    options.content.setOwned (body.release());
+    saveWindow = options.launchAsync();
+    const auto window = saveWindow;
+    panelBody->onCancel = [window] { if (window) window->exitModalState (0); };
+    panelBody->onSaved = [safe = juce::Component::SafePointer<ThrowUpEditor> (this), window, panelBody, snapshot] (const juce::String& name) {
+        if (! safe) return;
+        // Identity belongs to the saved room only if the current room still matches the captured subject.
+        auto original = juce::XmlDocument::parse (snapshot.toString());
+        auto currentRoom = juce::XmlDocument::parse (safe->pluginProcessor.userPresetBytes (original->getStringAttribute ("name")).toString());
+        if (original->isEquivalentTo (currentRoom.get(), false)) {
+            safe->pluginProcessor.userPresetSaved (name);
+            safe->browsedUserPreset = ThrowUpProcessor::userPresetFile (panelBody->folderEditor().getText(), name);
+            safe->captureUserBaseline();
         }
-    });
-}
-
-void ThrowUpEditor::showDialog (juce::AlertWindow* window, std::function<void (int)> onResult)
-{
-    if (dialog != nullptr) { delete window; return; }
-    window->setLookAndFeel (skin.get());
-    for (int i = 0; i < window->getNumButtons(); ++i)
-        if (auto* button = window->getButton (i)) button->getProperties().set ("small", true);
-    dialog = window;
-    window->enterModalState (true, juce::ModalCallbackFunction::create (
-        [safe = juce::Component::SafePointer<ThrowUpEditor> (this), onResult = std::move (onResult)] (int result) {
-            if (safe == nullptr) return;
-            if (onResult) onResult (result);
-        }), true);
+        safe->toast = "Saved " + name;
+        safe->toastUntil = vfd::ui::monotonicMs() + 3000;
+        safe->status.setTooltip (safe->browsedUserPreset.getFullPathName());
+        safe->rebuildPresetMenu(); safe->inputWake();
+        if (window) window->exitModalState (1);
+    };
 }
 
 bool ThrowUpEditor::scaleFits (float scale, juce::Rectangle<int> userArea)
 {
-    const float width = baseWidth * scale;
-    const float height = width * shellHeight / shellWidth;
-    return width <= (float) userArea.getWidth() && height + 60.0f <= (float) userArea.getHeight();
+    return vfd::ui::sizeFits ({ baseWidth, juce::roundToInt ((float) baseWidth * shellHeight / shellWidth) }, scale, userArea);
 }
 
 float ThrowUpEditor::initialScale (float saved, juce::Rectangle<int> userArea)
@@ -805,24 +920,23 @@ float ThrowUpEditor::initialScale (float saved, juce::Rectangle<int> userArea)
     if (saved <= 0.0f && scaleFits (1.0f, userArea)) return 1.0f;
     for (auto it = menuScales.rbegin(); it != menuScales.rend(); ++it)
         if (*it <= (saved > 0.0f ? saved : 1.0f) && scaleFits (*it, userArea)) return *it;
-    return 0.8f;
+    return saved > 0 ? saved : 1.0f;
 }
 
 juce::PopupMenu ThrowUpEditor::createSizeMenu (juce::Rectangle<int> userArea)
 {
     juce::PopupMenu menu;
     menu.addSectionHeader ("SIZE");
-    const float current = (float) getWidth() / (float) baseWidth;
-    for (size_t i = 0; i < menuScales.size(); ++i) {
-        const float scale = menuScales[i];
-        juce::PopupMenu::Item item (juce::String (juce::roundToInt (scale * 100.0f)) + "%");
-        item.setID ((int) i + 1);
-        item.setEnabled (scaleFits (scale, userArea));
-        item.setTicked (std::abs (current - scale) < 0.01f);
-        item.setAction ([safe = juce::Component::SafePointer<ThrowUpEditor> (this), scale] {
-            if (safe != nullptr) safe->applyScale (scale);
-        });
-        menu.addItem (std::move (item));
+    menu.setLookAndFeel (skin.get());
+    const int current = juce::roundToInt (100.0f * (float) getWidth() / baseWidth);
+    vfd::ui::addSizeMenuItems (menu, { baseWidth, juce::roundToInt ((float) baseWidth * shellHeight / shellWidth) }, userArea, current);
+    const int fit = vfd::ui::largestFittingSize ({ baseWidth, juce::roundToInt ((float) baseWidth * shellHeight / shellWidth) }, userArea);
+    for (juce::PopupMenu::MenuItemIterator it (menu); it.next();) {
+        auto& item = it.getItem();
+        if (item.itemID > 0) {
+            const float scale = (float) (item.itemID == 1000 ? fit : item.itemID) / 100.0f;
+            item.setAction ([safe = juce::Component::SafePointer<ThrowUpEditor> (this), scale] { if (safe && scale > 0) safe->applyScale (scale); });
+        }
     }
     return menu;
 }
@@ -836,6 +950,7 @@ void ThrowUpEditor::applyScale (float scale)
 void ThrowUpEditor::mouseDown (const juce::MouseEvent& event)
 {
     // Right-click anywhere on the enclosure (not on a control) opens the size menu.
+    inputWake();
     if (! event.mods.isPopupMenu()) return;
     juce::Rectangle<int> userArea { 0, 0, 1920, 1080 };
     if (const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect (getScreenBounds()))
@@ -857,8 +972,9 @@ void ThrowUpEditor::text (juce::Graphics& g, const juce::String& s, juce::Rectan
                           float height, juce::Colour colour, juce::Justification align, bool italic)
 {
     g.setColour (colour);
-    g.setFont (juce::Font (juce::FontOptions (italic ? titleTypeface : normalTypeface).withHeight (height)));
-    g.drawText (s, r, align, false);
+    const float artFactor = (float) baseWidth / shellWidth;
+    const auto font = vfd::ui::textFont (italic ? titleTypeface : normalTypeface, height, vfd::ui::minimumTextPx / artFactor);
+    vfd::ui::drawLabel (g, s, {}, r, font, align);
 }
 
 void ThrowUpEditor::drawScreen (juce::Graphics& g)
@@ -869,17 +985,34 @@ void ThrowUpEditor::drawScreen (juce::Graphics& g)
     if (pluginProcessor.getUserPresetName().isNotEmpty())
         header = "USER";
     else if (preset.legacy)
-        header = "0.1.5 " + juce::String (preset.group).toUpperCase() + "  " + juce::String (program - throwup::legacyPresetStart() + 1).paddedLeft ('0', 2) + "/50";
+        header = "0.1.5 " + juce::String (preset.group).toUpperCase() + " " + juce::String (program - throwup::legacyPresetStart() + 1).paddedLeft ('0', 2) + "/50";
     else
-        header = juce::String (preset.group).toUpperCase() + "  " + juce::String (program + 1).paddedLeft ('0', 2) + "/" + juce::String (throwup::legacyPresetStart());
-    if (modified) header = "EDITED  " + header;
+        header = juce::String (preset.group).toUpperCase() + " " + juce::String (program + 1).paddedLeft ('0', 2) + "/" + juce::String (throwup::legacyPresetStart());
+    if (modified) header = "EDITED " + header;
     text (g, header, { 560, 175, 370, 25 }, 17, modified ? amber : muted, juce::Justification::centredRight);
     g.setColour (amber.withAlpha (.22f));
     g.drawHorizontalLine (256, 188.0f, 930.0f);
     for (const auto& c : controls) {
         if (c->physical || c->id == "output" || c->page != static_cast<int> (page)) continue;
         const auto r = c->hit;
-        text (g, c->title, { r.getX(), r.getY(), 116, 34 }, 20.0f, muted);
+        // The MIX control names remain descriptive for accessibility/tooltips;
+        // the printed abbreviations are those that fit the original label line.
+        const auto title = c->id == "duckSource" ? "DUCK SRC" : c->id == "duckRelease" ? "DUCK REL"
+                         : c->id == "duckThreshold" ? "DUCK THR" : c->title;
+        text (g, title, { r.getX(), r.getY(), 116, 34 }, 20.0f, muted);
+        if (c->isChoice) {
+            g.setColour (cream);
+            g.setFont (skin->font (25));
+            // Keep the native menu, but put its value back beside its label.
+            g.drawText (valueText (c->id, c->slider.getValue()),
+                        r.withHeight (34).withTrimmedRight (18), juce::Justification::centredRight, false);
+            juce::Path arrow;
+            arrow.startNewSubPath (r.getRight() - 12, r.getY() + 14);
+            arrow.lineTo (r.getRight() - 7, r.getY() + 20);
+            arrow.lineTo (r.getRight() - 2, r.getY() + 14);
+            g.setColour (amber); g.strokePath (arrow, juce::PathStrokeType (1.5f));
+            continue;
+        }
         const float fraction = (float) c->slider.valueToProportionOfLength (c->slider.getValue());
         const float x = r.getX(), y = r.getY() + 50.0f, width = r.getWidth();
         g.setColour (cream.withAlpha (.13f));
@@ -893,26 +1026,19 @@ void ThrowUpEditor::drawScreen (juce::Graphics& g)
             g.drawRoundedRectangle (r.expanded (5.0f), 5.0f, 1.5f);
         }
     }
-    // Bottom line of the display: what this page is for.
-    const auto bpm = juce::String (juce::roundToInt (pluginProcessor.getHostTempo())) + " BPM";
+    // Short helper copy at a readable size; full descriptions remain in preset tooltips.
+    if (toast.isNotEmpty()) return; // status label owns transient error/success copy
+    juce::String help;
     switch (page) {
-        case Page::room:
-            text (g, pluginProcessor.getUserPresetName().isNotEmpty() ? "User preset: " + pluginProcessor.getUserPresetName()
-                                                                      : juce::String (preset.description),
-                  { 190, 422, 740, 21 }, 16, muted.withAlpha (.85f));
-            break;
-        case Page::trigger:
-            text (g, "THROW! key, MIDI notes or Auto-catch open the throw. C1 = first room.", { 190, 420, 590, 24 }, 15, muted.withAlpha (.85f));
-            break;
-        case Page::space:
-            text (g, "Synced pre-delay and swell follow the host tempo: " + bpm + ". FREEZE holds the tail.", { 190, 422, 740, 21 }, 16, muted.withAlpha (.85f));
-            break;
-        case Page::mix:
-            text (g, pluginProcessor.getSoundVersion() == throwup::SoundVersion::v015 ? "SOUND: 0.1.5 (this project's original sound)"
-                                                                                      : "SOUND: LATEST (accurate low cut, real Grit, Duck in dB)",
-                  { 190, 420, 520, 24 }, 15, pluginProcessor.getSoundVersion() == throwup::SoundVersion::v015 ? amber : muted.withAlpha (.85f));
-            break;
+        case Page::room: help = pluginProcessor.getUserPresetName().isNotEmpty() ? "Your saved room." : juce::String (preset.description); break;
+        case Page::trigger: help = "THROW!, MIDI or Auto-catch opens the throw."; break;
+        case Page::space: help = "Sync follows host tempo. FREEZE holds the tail."; break;
+        case Page::mix: help = "Duck listens, then lets the tail return."; break;
     }
+    const float width = page == Page::trigger ? 560.0f : page == Page::mix ? 490.0f : 740.0f;
+    const float helpSize = page == Page::trigger || page == Page::mix ? 15.0f : 16.0f;
+    text (g, help, { 190, 422, width, 25 }, helpSize, muted.withAlpha (.85f));
+
 }
 
 void ThrowUpEditor::drawKnob (juce::Graphics& g, Control& c)
@@ -925,7 +1051,7 @@ void ThrowUpEditor::drawKnob (juce::Graphics& g, Control& c)
     const float angle = startAngle + fraction * (endAngle - startAngle);
     if (c.large) {
         // A triggered throw (THROW! key, MIDI, Auto-catch) shows as a cream arc beyond the knob.
-        const float triggered = pluginProcessor.getTriggerLevel() * 0.01f;
+        const float triggered = displayedTrigger * 0.01f;
         if (triggered > fraction + .005f) {
             juce::Path arc;
             arc.addCentredArc (centre.x, centre.y, arcRadius, arcRadius, 0, startAngle,
@@ -1040,9 +1166,12 @@ void ThrowUpEditor::drawMeters (juce::Graphics& g, juce::Rectangle<float> bounds
     // 0 dBFS mark between the last amber and first over-zero segment.
     g.setColour (cream.withAlpha (.7f));
     g.fillRect (zeroX - 0.75f, bounds.getY() - 4.0f, 1.5f, 52.0f);
-    text (g, "0", { zeroX - 10.0f, bounds.getY() - 19.0f, 20.0f, 14.0f }, 13, muted, juce::Justification::centred);
-    text (g, "CLIP", { segmentX + (float) segments * 13.8f + 1.0f, bounds.getY() - 19.0f, 40.0f, 14.0f },
-          13, muted, juce::Justification::centred);
+    // Printed meter legends keep their approved size, below text()'s control-label floor.
+    g.setColour (muted);
+    g.setFont (skin->font (13.0f));
+    g.drawText ("0", juce::Rectangle<float> { zeroX - 10.0f, bounds.getY() - 19.0f, 20.0f, 14.0f }, juce::Justification::centred, false);
+    g.drawText ("CLIP", juce::Rectangle<float> { segmentX + (float) segments * 13.8f + 1.0f, bounds.getY() - 19.0f, 40.0f, 14.0f },
+                juce::Justification::centred, false);
 }
 
 void ThrowUpEditor::drawFooter (juce::Graphics& g)
@@ -1080,7 +1209,7 @@ void ThrowUpEditor::paint (juce::Graphics& g)
     drawScreen (g);
     // The small top display names the device, or warns that the 0.1.5 sound is in use.
     if (pluginProcessor.getSoundVersion() == throwup::SoundVersion::v015)
-        text (g, "0.1.5 SOUND", { 602, 82, 302, 38 }, 23, amber, juce::Justification::centred);
+        text (g, "ORIGINAL SOUND", { 602, 82, 302, 38 }, 23, amber, juce::Justification::centred);
     else
         text (g, "MID-BASS REVERB", { 602, 82, 302, 38 }, 23, cream, juce::Justification::centred);
     text (g, "THROW", { 440, 554, 240, 45 }, 38, ink, juce::Justification::centred);
@@ -1101,30 +1230,44 @@ void ThrowUpEditor::resized()
     uiScale = (float) getWidth() / (float) shellWidth;
     for (const auto& c : controls) {
         c->slider.setBounds (scaled (c->hit));
+        c->choice.setBounds (scaled (c->hit));
         c->value.setBounds (scaled (c->readout));
         const float fontSize = c->large ? 43.0f : c->id == "output" ? 25.0f : c->physical ? 29.0f : 25.0f;
         c->value.setFont (skin->font (fontSize * uiScale));
     }
-    // Preset row: the name, SAVE and A/B, then the browse keys (dice, previous, next)
-    // as one cluster of equal keys, right-aligned with the header above.
+    const float zoom = (float) getWidth() / baseWidth;
+    if (saveWindow)
+        if (auto* body = dynamic_cast<throwup::ui::PresetSavePanel*> (saveWindow->getContentComponent()))
+            body->applyEditorScale (zoom);
+    // Tabs/category above the original larger preset name. The audit's new
+    // shuffle/browse/SAVE controls keep their actions and full mouse targets.
     presets->setBounds (scaled ({ 186, 204, 370, 44 }));
-    saveKey.setBounds (scaled ({ 566, 206, 74, 40 }));
-    slotA.setBounds (scaled ({ 650, 206, 40, 40 }));
-    slotB.setBounds (scaled ({ 696, 206, 40, 40 }));
-    randomKey.setBounds (scaled ({ 762, 204, 47, 44 }));
-    previous.setBounds (scaled ({ 822, 204, 47, 44 }));
-    next.setBounds (scaled ({ 882, 204, 47, 44 }));
+    randomKey.setBounds (scaled ({ 566, 204, 47, 44 }));
+    previous.setBounds (scaled ({ 624, 204, 47, 44 }));
+    next.setBounds (scaled ({ 682, 204, 47, 44 }));
+    // The targets expand around existing thin caps; adjacent rows/cells stay disjoint.
+    const auto smallSeat = [this] (juce::TextButton& button, juce::Rectangle<float> cap, juce::Rectangle<float> hit) {
+        button.setBounds (scaled (hit));
+        const auto art = scaled (cap).translated (-button.getX(), -button.getY());
+        button.getProperties().set ("artX", art.getX()); button.getProperties().set ("artY", art.getY());
+        button.getProperties().set ("artW", art.getWidth()); button.getProperties().set ("artH", art.getHeight());
+    };
     for (size_t i = 0; i < pageTabs.size(); ++i)
-        pageTabs[i].setBounds (scaled ({ 184.0f + (float) i * 88.0f, 172.0f, 84.0f, 28.0f }));
-    noteRoomsKey.setBounds (scaled ({ 780, 423, 150, 26 }));
-    soundKey.setBounds (scaled ({ 712, 423, 218, 26 }));
+        smallSeat (pageTabs[i], { 184.0f + (float) i * 88.0f, 172, 84, 28 }, { 184.0f + (float) i * 88.0f, 158, 84, 44 });
+    smallSeat (saveKey, { 742, 206, 74, 40 }, { 742, 204, 74, 44 });
+    smallSeat (slotA, { 830, 206, 40, 40 }, { 828, 204, 44, 44 });
+    smallSeat (slotB, { 886, 206, 40, 40 }, { 884, 204, 44, 44 });
+    smallSeat (noteRoomsKey, { 780, 423, 150, 26 }, { 780, 422, 150, 44 });
+    smallSeat (soundKey, { 686, 423, 244, 26 }, { 686, 422, 244, 44 });
+    status.setBounds (scaled ({ 190, 421, page == Page::trigger ? 560.0f : page == Page::mix ? 490.0f : 740.0f, 32 }));
+    status.setFont (vfd::ui::textFont (normalTypeface, 10, 10, zoom));
     bypass.setBounds (scaled (bypassBounds));
     throwKey->setBounds (scaled (throwKeyBounds));
     freezeKey->setBounds (scaled (freezeKeyBounds));
     safeKey->setBounds (scaled (safeKeyBounds));
     sendKey->setBounds (scaled (sendKeyBounds));
     if (infoButton) infoButton->setBounds (scaled (infoKeyBounds));
-    if (infoOverlay) infoOverlay->setBounds (getLocalBounds());
+    if (infoOverlay) infoOverlay->setEditorBounds (getLocalBounds(), {baseWidth, juce::roundToInt (float(baseWidth) * shellHeight / shellWidth)});
     // Remember host or menu resizes with the project.
     if (sizeReady) pluginProcessor.setEditorScale ((float) getWidth() / (float) baseWidth);
 }
@@ -1134,15 +1277,10 @@ void ThrowUpEditor::stepPreset (int direction)
     // Both the physical keys and keyboard use the dice bank, in menu order.
     const auto userName = pluginProcessor.getUserPresetName();
     const int current = pluginProcessor.getCurrentProgram();
-    if (userName.isEmpty() && current >= throwup::legacyPresetStart()) {
-        selectFactoryPreset (throwup::legacyPresetStart()
-            + (current - throwup::legacyPresetStart() + direction + throwup::legacyPresetCount) % throwup::legacyPresetCount);
-        return;
-    }
     std::vector<juce::File> files;
     for (const auto& folder : findUserPresets())
         for (const auto& file : folder.files) files.push_back (file);
-    const int factoryCount = throwup::legacyPresetStart();
+    const int factoryCount = pluginProcessor.getNumPrograms();
     const int count = factoryCount + (int) files.size();
     int position = userName.isEmpty() ? current : -1;
     for (int i = 0; userName.isNotEmpty() && i < (int) files.size(); ++i)
@@ -1163,35 +1301,37 @@ void ThrowUpEditor::selectFactoryPreset (int index)
 {
     pluginProcessor.loadFactoryPreset (index);
     browsedUserPreset = juce::File();
+    captureUserBaseline(); inputWake();
     updatePresetDisplay(); repaint();
 }
 
-bool ThrowUpEditor::selectUserPreset (const juce::File& file)
+bool ThrowUpEditor::selectUserPreset (const juce::File& file, bool reportFailure)
 {
     const bool loaded = pluginProcessor.loadUserPreset (file);
-    if (loaded) browsedUserPreset = file;
+    if (loaded) { browsedUserPreset = file; captureUserBaseline(); }
+    else if (reportFailure) {
+        toast = "Couldn't load " + file.getFileNameWithoutExtension() + ". Choose another preset.";
+        toastUntil = vfd::ui::monotonicMs() + 3000;
+        status.setTooltip (toast + "\n" + file.getFullPathName());
+    }
+    inputWake();
     updatePresetDisplay(); repaint();
     return loaded;
 }
 
 void ThrowUpEditor::loadRandomPreset()
 {
-    // Draw from the bank the arrows browse: the 0.1.5 rooms among themselves while
-    // one is loaded, otherwise the factory folders plus the user presets the menu
-    // lists. The preset already loaded is left out (a user preset by its name).
     const auto userName = pluginProcessor.getUserPresetName();
     const int current = pluginProcessor.getCurrentProgram();
-    const bool legacy = userName.isEmpty() && current >= throwup::legacyPresetStart();
-    const int start = legacy ? throwup::legacyPresetStart() : 0;
-    const int end = legacy ? pluginProcessor.getNumPrograms() : throwup::legacyPresetStart();
     std::vector<int> rooms;
-    for (int i = start; i < end; ++i)
+    for (int i = 0; i < pluginProcessor.getNumPrograms(); ++i)
         if (userName.isNotEmpty() || i != current) rooms.push_back (i);
     std::vector<juce::File> files;
-    if (! legacy)
-        for (const auto& folder : findUserPresets())
-            for (const auto& file : folder.files)
-                if (userName.isEmpty() || userPresetNameOf (file) != userName) files.push_back (file);
+    for (const auto& folder : findUserPresets())
+        for (const auto& file : folder.files)
+            if (userName.isEmpty() || file != browsedUserPreset) {
+                if (browsedUserPreset != juce::File() || userPresetNameOf (file) != userName) files.push_back (file);
+            }
     // Nothing else to choose: do nothing. An unreadable user file is skipped.
     while (! rooms.empty() || ! files.empty()) {
         const int pick = random.nextInt ((int) (rooms.size() + files.size()));
@@ -1202,34 +1342,71 @@ void ThrowUpEditor::loadRandomPreset()
     }
 }
 
+void ThrowUpEditor::captureUserBaseline()
+{
+    baselineName = pluginProcessor.getUserPresetName();
+    userBaseline.clear();
+    for (const auto& id : ThrowUpProcessor::roomParameterIds())
+        userBaseline.push_back (pluginProcessor.apvts.getRawParameterValue (id)->load());
+}
+
+void ThrowUpEditor::inputWake()
+{
+    idlePolicy.userInput (vfd::ui::monotonicMs());
+}
+
 void ThrowUpEditor::updatePresetDisplay()
 {
     const int current = juce::jlimit (0, pluginProcessor.getNumPrograms() - 1, pluginProcessor.getCurrentProgram());
     const auto userName = pluginProcessor.getUserPresetName();
-    const int shown = userName.isNotEmpty() ? -2 : current;
-    // User presets share one key, so compare their names too (dice or A/B from one user preset to another).
-    if (visiblePreset != shown || (userName.isNotEmpty() ? presets->getText() != userName
-                                                       : presets->getSelectedId() != current + 1)) {
-        visiblePreset = shown;
-        if (userName.isNotEmpty()) presets->setText (userName, juce::dontSendNotification);
-        else presets->setSelectedId (current + 1, juce::dontSendNotification);
-    }
-    modified = false;
-    if (userName.isNotEmpty()) return;
-    const auto& r = throwup::factoryPresets()[(size_t) current].room;
+    const auto& preset = throwup::factoryPresets()[(size_t) current];
+    const auto& r = preset.room;
     const std::array<float, 18> values { r.size, r.decay, r.predelay, r.lowCut, r.highCut, r.diffusion, r.motion,
         r.width, r.grit, r.duck, (float) r.predelaySync, (float) r.predelayFeel, r.shimmer, (float) r.shimmerPitch,
         (float) r.swell, r.duckRelease, r.duckThreshold, r.version == throwup::SoundVersion::v015 ? 0.0f : 1.0f };
+    if (userName.isNotEmpty() && baselineName != userName) captureUserBaseline();
+    const bool wasModified = modified;
+    modified = false;
     const auto ids = ThrowUpProcessor::roomParameterIds();
-    for (int i = 0; i < ids.size(); ++i)
-        if (std::abs (pluginProcessor.apvts.getRawParameterValue (ids[i])->load() - values[(size_t) i]) > .06f) modified = true;
+    for (int i = 0; i < ids.size(); ++i) {
+        const auto* p = pluginProcessor.apvts.getParameter (ids[i]);
+        const float expected = userName.isNotEmpty() ? userBaseline[(size_t) i] : values[(size_t) i];
+        const float tolerance = juce::jmax (0.00001f, p->getNormalisableRange().interval * .5f);
+        if (std::abs (pluginProcessor.apvts.getRawParameterValue (ids[i])->load() - expected) > tolerance) modified = true;
+    }
+    const auto fullName = userName.isNotEmpty() ? userName : juce::String (preset.name);
+    const auto displayName = fullName + (modified ? " *" : "");
+    const int shown = userName.isNotEmpty() ? -2 : current;
+    if (visiblePreset != shown || wasModified != modified || presets->getText() != displayName) {
+        if (visiblePreset >= 0 && visiblePreset < pluginProcessor.getNumPrograms())
+            presets->changeItemText (visiblePreset + 1, throwup::factoryPresets()[(size_t) visiblePreset].name);
+        if (userName.isNotEmpty()) presets->setText (displayName, juce::dontSendNotification);
+        else {
+            presets->changeItemText (current + 1, displayName);
+            presets->setSelectedId (current + 1, juce::dontSendNotification);
+        }
+        visiblePreset = shown;
+        const auto folder = userName.isNotEmpty() ? (browsedUserPreset == juce::File() ? "USER" : "USER / " + browsedUserPreset.getParentDirectory().getFileName())
+                                                  : juce::String (preset.group) + (preset.legacy ? " / ORIGINAL" : "");
+        presets->setTooltip (vfd::ui::presetTooltip (fullName, folder) + (userName.isEmpty() ? "\n" + juce::String (preset.description) : ""));
+        ++screenRepaints;
+        repaint (scaled ({ 174, 162, 772, 98 }));
+        repaint (scaled ({ 186, 418, 744, 38 }));
+    }
 }
 
 void ThrowUpEditor::updateKeys()
 {
     slotA.setToggleState (pluginProcessor.getActiveSlot() == 0, juce::dontSendNotification);
     slotB.setToggleState (pluginProcessor.getActiveSlot() == 1, juce::dontSendNotification);
-    soundKey.setButtonText (pluginProcessor.getSoundVersion() == throwup::SoundVersion::v015 ? "USE LATEST SOUND" : "USE 0.1.5 SOUND");
+    const auto soundText = juce::String (vfd::ui::words::sound) + ": " + (pluginProcessor.getSoundVersion() == throwup::SoundVersion::v015 ? vfd::ui::words::original : vfd::ui::words::current);
+    if (soundKey.getButtonText() != soundText) {
+        soundKey.setButtonText (soundText);
+        repaint (scaled ({ 602, 82, 302, 38 }));
+    }
+    const auto now = vfd::ui::monotonicMs();
+    if (now - lastReadout < 100) return;
+    lastReadout = now;
     // The PRE-DELAY readout shows the synced note value when tempo sync is on.
     const int sync = juce::roundToInt (pluginProcessor.apvts.getRawParameterValue ("predelaySync")->load());
     for (const auto& c : controls)
@@ -1238,28 +1415,59 @@ void ThrowUpEditor::updateKeys()
                 const int feel = juce::roundToInt (pluginProcessor.apvts.getRawParameterValue ("predelayFeel")->load());
                 const auto beats = throwup::predelayBeats (static_cast<throwup::PredelaySync> (sync), static_cast<throwup::PredelayFeel> (feel));
                 const double ms = std::min (beats * 60000.0 / pluginProcessor.getHostTempo(), (double) throwup::ReverbEngine::maximumPredelayMs);
-                c->value.setText (valueText ("predelaySync", sync) + (feel == 1 ? "." : feel == 2 ? "T" : "") + "  " + juce::String (juce::roundToInt (ms)) + " ms",
+                c->value.setText (valueText ("predelaySync", sync) + (feel == 1 ? "." : feel == 2 ? "T" : ""),
                                   juce::dontSendNotification);
+                c->value.setTooltip ("Synced pre-delay: " + juce::String (juce::roundToInt (ms)) + " ms at " + juce::String (pluginProcessor.getHostTempo(), 1) + " BPM. Double-click to type the free pre-delay value.");
             } else {
                 c->value.setText (valueText ("predelay", c->slider.getValue()), juce::dontSendNotification);
+                c->value.setTooltip ("Drag to adjust. Hold Shift for fine adjustment. Double-click to enter a value.");
             }
         }
-    for (auto* key : { throwKey.get(), freezeKey.get(), safeKey.get(), sendKey.get() })
-        key->repaint();
 }
 
 void ThrowUpEditor::timerCallback()
 {
-    // Collect the highest peak of every block since the previous frame.
+    const auto now = vfd::ui::monotonicMs();
+    const int elapsed = previousTick == 0 ? 33 : (int) juce::jmin<std::uint64_t> (1000, now - previousTick);
+    previousTick = now;
+    const int interval = idlePolicy.pollIntervalMs (isShowing());
+    if (getTimerInterval() != interval) startTimer (interval);
     const float inputPeak = pluginProcessor.inputLevel.exchange (0.0f, std::memory_order_relaxed);
     const float outputPeak = pluginProcessor.outputLevel.exchange (0.0f, std::memory_order_relaxed);
-    inputMeter = juce::jmax (inputPeak, inputMeter * .78f);
-    outputMeter = juce::jmax (outputPeak, outputMeter * .78f);
-    constexpr int clipHoldFrames = 36; // 1.5 s at 24 Hz
-    inputClipHold = inputPeak > 1.0f ? clipHoldFrames : juce::jmax (0, inputClipHold - 1);
-    outputClipHold = outputPeak > 1.0f ? clipHoldFrames : juce::jmax (0, outputClipHold - 1);
-    updatePresetDisplay();
-    updateKeys();
+    const auto oldInput = inputMeter, oldOutput = outputMeter;
+    const bool oldInClip = inputClipHold > 0, oldOutClip = outputClipHold > 0;
+    const float decay = std::pow (.78f, (float) elapsed / (1000.0f / 24.0f));
+    inputMeter = juce::jmax (inputPeak, inputMeter * decay);
+    outputMeter = juce::jmax (outputPeak, outputMeter * decay);
+    if (inputMeter < .0001f) inputMeter = 0;
+    if (outputMeter < .0001f) outputMeter = 0;
+    inputClipHold = inputPeak > 1 ? 1500 : juce::jmax (0, inputClipHold - elapsed);
+    outputClipHold = outputPeak > 1 ? 1500 : juce::jmax (0, outputClipHold - elapsed);
+    const auto segments = [] (float peak) {
+        const float db = juce::Decibels::gainToDecibels (peak, -60.0f);
+        int lit = 0;
+        for (int i = 0; i < 14; ++i) if (db > (i < 10 ? -60 + 6 * i : 4.5f * (i - 10))) ++lit;
+        return lit;
+    };
+    if (segments (oldInput) != segments (inputMeter) || segments (oldOutput) != segments (outputMeter)
+        || oldInClip != (inputClipHold > 0) || oldOutClip != (outputClipHold > 0)) {
+        ++screenRepaints; repaint (scaled ({ 618, 1068, 305, 98 }));
+    }
+    if (idlePolicy.markersMoving (pluginProcessor.audioActivity, now)) {
+        const auto trigger = pluginProcessor.getTriggerLevel();
+        if (std::abs (trigger - displayedTrigger) > .01f) {
+            displayedTrigger = trigger; ++screenRepaints; repaint (scaled ({ 385, 600, 350, 350 }));
+        }
+    }
+    const std::array<bool, 4> keys { pluginProcessor.getTriggerLevel() > 1,
+        freezeKey->getToggleState(), safeKey->getToggleState(), pluginProcessor.apvts.getRawParameterValue ("dry")->load() < .5f };
+    const std::array<KeyButton*, 4> buttons { throwKey.get(), freezeKey.get(), safeKey.get(), sendKey.get() };
+    for (size_t i = 0; i < keys.size(); ++i) if (keys[i] != displayedKeys[i]) { displayedKeys[i] = keys[i]; buttons[i]->repaint(); }
+    updatePresetDisplay(); updateKeys();
     bypass.setButtonText (bypass.getToggleState() ? "ON" : "OFF");
-    repaint();
+    if (toastUntil != 0 && now >= toastUntil) {
+        toastUntil = 0; toast.clear(); status.setTooltip ({});
+        ++screenRepaints; repaint (scaled ({ 186, 418, 744, 38 }));
+    }
+    status.setText (toast, juce::dontSendNotification);
 }

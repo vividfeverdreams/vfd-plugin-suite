@@ -2,6 +2,7 @@
 #include "BinaryData.h"
 #include "VfdInfo.h"
 #include <cmath>
+#include <bit>
 
 using namespace stutter;
 
@@ -14,11 +15,20 @@ const juce::Colour bench { 0xff050d0e }, cream { 0xfff4ead2 }, glassText { 0xffd
 // The step lane spans the screen; the row under it (0.5.0) holds GATE/SLAP, NUDGE and DOTTED/TRIPLET.
 const juce::Rectangle<float> laneArt { 196, 286, 738, 128 }, toolRowArt { 196, 444, 738, 30 };
 const juce::Rectangle<float> nudgeCaptionArt { 529, 444, 72, 30 };
+// BEFORE's footer seats; the controls retain the audit's enlarged minimum hit height.
 const juce::Rectangle<float> subSafeArt { 432, 514, 104, 32 }, outputArt { 552, 514, 104, 32 }, midiArt { 672, 514, 56, 32 },
     meterArt { 744, 494, 190, 52 };
 const juce::Point<float> ledCentre { 948, 127 };
+// All coordinates and font heights below are in the original artwork's pixels (2/3 editor px at 100%).
+const juce::Rectangle<float> presetNameArt { 196, 228, 456, 42 };
+const juce::Rectangle<float> screenHeaderArt { 196, 194, 738, 30 };
+
+juce::Font controlFont (juce::Typeface::Ptr face, float height, float artScale, float zoom)
+{
+    return juce::Font (juce::FontOptions (face).withHeight (juce::jmax (10.0f * zoom, height * artScale)));
+}
+
 constexpr float startAngle = juce::MathConstants<float>::pi * 1.25f, sweep = juce::MathConstants<float>::pi * 1.5f;
-constexpr std::array<float, 4> menuScales { 0.9f, 1.0f, 1.25f, 1.5f };
 
 juce::String swingWord (double s)
 {
@@ -65,47 +75,36 @@ struct LaneModel
     }
 };
 
-class Skin final : public juce::LookAndFeel_V4
+class Skin final : public vfd::ui::MenuLookAndFeel
 {
 public:
-    explicit Skin (juce::Typeface::Ptr f) : face (f)
+    explicit Skin (juce::Typeface::Ptr f) : MenuLookAndFeel (panel, aqua, f), face (std::move (f))
     {
-        setColour (juce::PopupMenu::backgroundColourId, panel);
         setColour (juce::PopupMenu::textColourId, glassText);
-        setColour (juce::PopupMenu::highlightedBackgroundColourId, aqua);
-        setColour (juce::PopupMenu::highlightedTextColourId, panel);
-        setColour (juce::TooltipWindow::backgroundColourId, juce::Colour (0xfff3fffb));
-        setColour (juce::TooltipWindow::textColourId, ink);
-        setColour (juce::TooltipWindow::outlineColourId, aqua);
-    }
-    juce::Font getPopupMenuFont() override { return juce::Font (juce::FontOptions (face).withHeight (16.0f)); }
-    juce::Font getTooltipFont() { return juce::Font (juce::FontOptions (face).withHeight (14.0f)); }
-    juce::TextLayout layoutTooltipText (const juce::String& t, juce::Colour colour)
-    {
-        juce::AttributedString s;
-        s.setJustification (juce::Justification::centredLeft);
-        s.append (t, getTooltipFont(), colour);
-        juce::TextLayout layout;
-        layout.createLayoutWithBalancedLineLengths (s, 320.0f);
-        return layout;
     }
     juce::Rectangle<int> getTooltipBounds (const juce::String& t, juce::Point<int> pos, juce::Rectangle<int> parent) override
     {
-        const auto layout = layoutTooltipText (t, juce::Colours::black);
-        const int w = (int) (layout.getWidth() + 18.0f), h = (int) (layout.getHeight() + 12.0f);
-        return juce::Rectangle<int> (pos.x > parent.getCentreX() ? pos.x - (w + 12) : pos.x + 24,
-                                     pos.y > parent.getCentreY() ? pos.y - (h + 6) : pos.y + 6, w, h).constrainedWithin (parent);
+        const auto layout = tooltipLayout (t);
+        return juce::Rectangle<int> (pos.x + 12, pos.y + 18, (int) std::ceil (layout.getWidth()) + 20,
+                                     (int) std::ceil (layout.getHeight()) + 16).constrainedWithin (parent);
     }
     void drawTooltip (juce::Graphics& g, const juce::String& t, int w, int h) override
     {
-        const juce::Rectangle<float> r (0, 0, (float) w, (float) h);
-        g.setColour (findColour (juce::TooltipWindow::backgroundColourId));
-        g.fillRoundedRectangle (r, 6.0f);
+        g.fillAll (panel);
         g.setColour (findColour (juce::TooltipWindow::outlineColourId));
-        g.drawRoundedRectangle (r.reduced (0.5f), 6.0f, 1.0f);
-        layoutTooltipText (t, findColour (juce::TooltipWindow::textColourId)).draw (g, r.reduced (9.0f, 6.0f));
+        g.drawRect (0, 0, w, h);
+        tooltipLayout (t).draw (g, juce::Rectangle<float> (10, 8, (float) w - 20, (float) h - 16));
     }
 private:
+    juce::TextLayout tooltipLayout (const juce::String& t) const
+    {
+        juce::AttributedString s;
+        s.setJustification (juce::Justification::centredLeft);
+        s.append (t, juce::Font (juce::FontOptions (face).withHeight (14)), findColour (juce::TooltipWindow::textColourId));
+        juce::TextLayout layout;
+        layout.createLayoutWithBalancedLineLengths (s, 320);
+        return layout;
+    }
     juce::Typeface::Ptr face;
 };
 } // namespace
@@ -118,37 +117,54 @@ struct StutterEditor::Knob
     juce::String id, label;
     float cx, cy, rFace, rArc, arcW, labelY, valueY, labelSize, valueSize;
     bool slapGroup;
-    struct Fine final : juce::Slider
+    struct Fine final : vfd::ui::FineSlider
     {
         std::function<bool()> beforeDrag;
-        bool blockedDrag = false;
+        std::function<void()> beginEdit, endEdit, onContext;
+        bool blockedDrag = false, editing = false;
+        std::unique_ptr<juce::MouseEvent> downEvent;
+        ~Fine() override { cancelDrag(); }
         void paint (juce::Graphics&) override {}
         void mouseDown (const juce::MouseEvent& e) override
         {
+            if (e.mods.isPopupMenu()) { if (onContext) onContext(); return; }
+            if (beginEdit) beginEdit();
+            editing = true;
             blockedDrag = beforeDrag && ! beforeDrag();
-            if (blockedDrag) return;
-            setMouseDragSensitivity (sensitivity * (e.mods.isShiftDown() ? 5 : 1));
-            juce::Slider::mouseDown (e);
+            if (blockedDrag) { finishEdit(); return; }
+            downEvent = std::make_unique<juce::MouseEvent> (e);
+            pixelsForFullRange = sensitivity;
+            FineSlider::mouseDown (e);
         }
-        void mouseDrag (const juce::MouseEvent& e) override { if (! blockedDrag) juce::Slider::mouseDrag (e); }
-        void mouseUp (const juce::MouseEvent& e) override { if (! blockedDrag) juce::Slider::mouseUp (e); }
+        void mouseDrag (const juce::MouseEvent& e) override { if (! blockedDrag) FineSlider::mouseDrag (e); }
+        void mouseUp (const juce::MouseEvent& e) override { if (! blockedDrag) FineSlider::mouseUp (e); finishEdit(); downEvent.reset(); }
         void mouseDoubleClick (const juce::MouseEvent& e) override
-        { if (! beforeDrag || beforeDrag()) juce::Slider::mouseDoubleClick (e); }
-        void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override
-        { if (! beforeDrag || beforeDrag()) juce::Slider::mouseWheelMove (e, wheel); }
-        void focusGained (FocusChangeType) override { if (auto* p = getParentComponent()) p->repaint(); }
-        void focusLost (FocusChangeType) override { if (auto* p = getParentComponent()) p->repaint(); }
+        {
+            if (beginEdit) beginEdit();
+            editing = true;
+            if (! beforeDrag || beforeDrag()) juce::Slider::mouseDoubleClick (e);
+            editing = false;
+            if (endEdit) endEdit();
+        }
+        void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override {}
+        void cancelDrag() { if (downEvent) FineSlider::mouseUp (*downEvent); finishEdit(); downEvent.reset(); }
+        void finishEdit() { if (editing && endEdit) endEdit(); editing = false; }
         int sensitivity = 220;
     } slider;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
-    juce::Rectangle<float> hit() const { const float r = rArc + arcW; return { cx - r, cy - r, 2 * r, 2 * r }; }
+    juce::Rectangle<float> hit() const
+    {
+        if (id == "output") return outputArt.withSizeKeepingCentre (outputArt.getWidth(), 41);
+        const float r = rArc + arcW;
+        return { cx - r, cy - r, 2 * r, 2 * r };
+    }
 };
 
 // Dark keys on the screen glass: RATE, SUB SAFE, preset arrows, random groove and ROLL FROM.
 class StutterEditor::ScreenKey final : public juce::Button
 {
 public:
-    enum class Style { key, text, readout, left, right, shuffle, overlay };
+    enum class Style { key, text, readout, left, right, down, shuffle, overlay };
     ScreenKey (const juce::String& name, Style st, juce::Typeface::Ptr f) : juce::Button (name), style (st), face (f)
     {
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
@@ -157,29 +173,44 @@ public:
     }
     std::function<juce::String()> label;
     std::function<bool()> lit;
+    void setSeat (juce::Rectangle<int> art, float zoom)
+    {
+        const int minimum = juce::roundToInt (27.0f * zoom);
+        const auto hit = art.withSizeKeepingCentre (juce::jmax (minimum, art.getWidth()), juce::jmax (minimum, art.getHeight()));
+        setBounds (hit);
+        cap = art.translated (-hit.getX(), -hit.getY()).toFloat();
+    }
     juce::Colour litColour = aqua; // SLAP lights lime, like the slap everywhere else
     void paintButton (juce::Graphics& g, bool over, bool down) override
     {
-        const auto s = (float) getHeight() / 32.0f;
-        auto r = getLocalBounds().toFloat().reduced (1.0f * s);
+        const auto bounds = cap.isEmpty() ? getLocalBounds().toFloat() : cap;
+        const auto s = bounds.getHeight() / 32.0f;
+        const float zoom = (float) getParentWidth() / StutterEditor::baseWidth;
+        auto r = bounds.reduced (1.0f * s);
         const bool on = lit && lit();
         const bool focus = hasKeyboardFocus (true);
         if (style == Style::overlay) {
             // An invisible hit area over drawn content: a faint wash on hover, a ring for keyboard focus.
             if (over || down) { g.setColour (aqua.withAlpha (down ? 0.10f : 0.05f)); g.fillRoundedRectangle (r, 6.0f * s); }
             if (focus) { g.setColour (aqua); g.drawRoundedRectangle (r, 6.0f * s, 2.0f * s); }
+            vfd::ui::paintHeld (g, r, down);
             return;
         }
         if (style == Style::text) {
             const auto txt = label ? label() : getName();
             const auto split = txt.indexOf ("|");
-            g.setFont (juce::Font (juce::FontOptions (face).withHeight (15.0f * s)).withExtraKerningFactor (0.14f));
+            // Match BEFORE's 124 px line at 100%, retaining the 10 px font floor.
+            g.setFont (controlFont (face, 15, s, zoom).withExtraKerningFactor (0.105f));
+            // Share the counter's artwork baseline without moving the enlarged hit target.
+            const auto line = r.withCentre ({ r.getCentreX(),
+                (screenHeaderArt.getCentreY() - StutterEditor::cropY) * (float) getParentWidth() / StutterEditor::cropW - (float) getY() });
             g.setColour (over || focus ? glassText : glassMuted);
             const auto first = txt.substring (0, split), second = txt.substring (split + 1);
-            g.drawText (first, r, juce::Justification::centredLeft, false);
+            g.drawText (first, line, juce::Justification::centredLeft, false);
             const auto w = juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), first);
             g.setColour (aqua);
-            g.drawText (second, r.withTrimmedLeft (w), juce::Justification::centredLeft, false);
+            g.drawText (second, line.withTrimmedLeft (w), juce::Justification::centredLeft, false);
+            vfd::ui::paintHeld (g, r, down);
             return;
         }
         const float radius = 7.0f * s;
@@ -187,20 +218,28 @@ public:
         g.fillRoundedRectangle (r, radius);
         g.setColour (on ? litColour : aqua.withAlpha (over || focus ? 0.6f : 0.26f));
         g.drawRoundedRectangle (r, radius, (focus ? 2.0f : 1.5f) * s);
-        if (style == Style::left || style == Style::right) {
+        vfd::ui::paintHeld (g, r, down);
+        if (style == Style::left || style == Style::right || style == Style::down) {
             juce::Path chevron;
             const auto c = r.getCentre();
-            const float d = 6.0f * s, side = style == Style::left ? 1.0f : -1.0f;
-            chevron.startNewSubPath (c.x + d * 0.6f * side, c.y - d);
-            chevron.lineTo (c.x - d * 0.6f * side, c.y);
-            chevron.lineTo (c.x + d * 0.6f * side, c.y + d);
+            const float d = 6.0f * s;
+            if (style == Style::down) {
+                // Centre the ink in the cap, independent of the font's triangle glyph metrics.
+                chevron.startNewSubPath (c.x - d, c.y - d * 0.6f);
+                chevron.lineTo (c.x, c.y + d * 0.6f);
+                chevron.lineTo (c.x + d, c.y - d * 0.6f);
+            } else {
+                const float side = style == Style::left ? 1.0f : -1.0f;
+                chevron.startNewSubPath (c.x + d * 0.6f * side, c.y - d);
+                chevron.lineTo (c.x - d * 0.6f * side, c.y);
+                chevron.lineTo (c.x + d * 0.6f * side, c.y + d);
+            }
             g.setColour (glassText);
             g.strokePath (chevron, juce::PathStrokeType (2.6f * s, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
             return;
         }
         if (style == Style::shuffle) {
-            // Shuffle: two crossing lines with the arrows' open heads, the falling one broken where they cross.
-            // A die would read as NEW GROOVE's, which composes a new rhythm rather than picking a stored one.
+            // BEFORE's full-height crossing arrows, with the same rounded weight as the navigation keys.
             const auto c = r.getCentre();
             const float x0 = c.x - 9.5f * s, x1 = c.x + 9.5f * s, xa = x0 + 2.5f * s, xb = x1 - 4.0f * s;
             const float h = 5.5f * s, head = 2.8f * s, gap = 2.4f * s, mid = (xa + xb) * 0.5f;
@@ -224,10 +263,11 @@ public:
             return;
         }
         g.setColour (on ? panel : style == Style::readout ? glassText : glassMuted);
-        g.setFont (juce::Font (juce::FontOptions (face).withHeight ((style == Style::readout ? 16.0f : 15.0f) * s)));
+        g.setFont (controlFont (face, style == Style::readout ? 16.0f : 15.0f, s, zoom));
         g.drawText (label ? label() : getName(), r, juce::Justification::centred, false);
     }
 private:
+    juce::Rectangle<float> cap;
     Style style;
     juce::Typeface::Ptr face;
 };
@@ -245,9 +285,15 @@ public:
     }
     void paintButton (juce::Graphics& g, bool over, bool down) override
     {
-        const float s = (float) getHeight() / 52.0f;
+        const bool utility = getName() == "UNDO" || getName() == "REDO";
+        const float s = (float) getHeight() / (utility ? 41.0f : 52.0f);
         auto r = getLocalBounds().toFloat().reduced (2.0f * s);
         r.removeFromBottom (3.0f * s);
+        // Balance mint clearance above/below the utility caps; keep their full hit targets.
+        if (utility) {
+            r.removeFromTop (4.0f * s);
+            r.removeFromBottom (4.5f * s);
+        }
         const float radius = 10.0f * s, travel = down ? 2.0f * s : 0.0f;
         g.setColour (juce::Colour (0xff9cc4c0));
         g.fillRoundedRectangle (r.translated (0, 3.0f * s), radius);
@@ -266,8 +312,16 @@ public:
         }
         g.fillEllipse (led);
         g.setColour (ink);
-        g.setFont (juce::Font (juce::FontOptions (face).withHeight (14.0f * s)).withExtraKerningFactor (0.08f));
-        g.drawText (getName(), r.withTrimmedTop (22.0f * s), juce::Justification::centredTop, false);
+        g.setFont (controlFont (face, 14, s, (float) getParentWidth() / StutterEditor::baseWidth).withExtraKerningFactor (0.08f));
+        if (utility) {
+            // Utility keys use the family's small cream cap, without a toggle lamp.
+            g.setGradientFill ({ cream, 0, r.getY(), juce::Colour (0xffd6ece8), 0, r.getBottom(), false });
+            g.fillRoundedRectangle (r, radius);
+            // Match the other small molded keys' ink and font, including when history is empty.
+            g.setColour (ink);
+        }
+        g.drawText (getName(), utility ? r : r.withTrimmedTop (22.0f * s), utility ? juce::Justification::centred : juce::Justification::centredTop, false);
+        vfd::ui::paintHeld (g, r, down);
     }
 private:
     juce::Typeface::Ptr face;
@@ -283,9 +337,9 @@ public:
         setWantsKeyboardFocus (false);
         setTitle ("Slap delay on or off");
     }
-    void paintButton (juce::Graphics& g, bool, bool) override
+    void paintButton (juce::Graphics& g, bool, bool down) override
     {
-        const float s = (float) getHeight() / 40.0f;
+        const float s = (float) getHeight() / 41.0f;
         const auto r = getLocalBounds().toFloat().reduced (s);
         const bool on = getToggleState();
         g.setGradientFill ({ juce::Colour (0xff0c2c2e), 0, r.getY(), juce::Colour (0xff164446), 0, r.getBottom(), false });
@@ -298,10 +352,11 @@ public:
         g.fillEllipse (x, r.getY() + 6.0f * s, d, d);
         g.setGradientFill ({ juce::Colour (0xfffffaf0), x, r.getY(), juce::Colour (0xffe7dcc0), x, r.getBottom(), false });
         g.fillEllipse (x, r.getY() + 4.0f * s, d, d);
-        g.setFont (juce::Font (juce::FontOptions (face).withHeight (15.0f * s)).withExtraKerningFactor (0.1f));
+        g.setFont (controlFont (face, 15, s, (float) getParentWidth() / StutterEditor::baseWidth).withExtraKerningFactor (0.1f));
         g.setColour (on ? lime : glassMuted);
         g.drawText (on ? "ON" : "OFF", on ? r.withTrimmedRight (d + 6.0f * s) : r.withTrimmedLeft (d + 6.0f * s),
                     juce::Justification::centred, false);
+        vfd::ui::paintHeld (g, r, down, r.getHeight() * 0.5f);
     }
 private:
     juce::Typeface::Ptr face;
@@ -318,26 +373,12 @@ public:
         setTitle ("Lock swing");
         setTooltip ("Keep this swing when you roll a new groove or load a factory groove.");
     }
-    void paintButton (juce::Graphics& g, bool over, bool) override
+    void paintButton (juce::Graphics& g, bool, bool down) override
     {
-        const float s = (float) getHeight() / 36.0f;
-        const auto r = getLocalBounds().toFloat().reduced (1.0f * s);
-        const bool on = getToggleState();
-        g.setColour (on ? ink : juce::Colours::white.withAlpha (over ? 0.42f : 0.28f));
-        g.fillRoundedRectangle (r, 9.0f * s);
-        g.setColour (hasKeyboardFocus (true) ? aqua : ink.withAlpha (0.35f));
-        g.drawRoundedRectangle (r, 9.0f * s, 1.5f * s);
-        const auto c = r.getCentre();
-        g.setColour (on ? lime : ink);
-        g.drawRoundedRectangle (juce::Rectangle<float> (14.0f * s, 10.0f * s).withCentre ({ c.x, c.y + 4.0f * s }), 2.0f * s, 2.4f * s);
-        juce::Path shackle;
-        const float sx = c.x - 4.0f * s, top = c.y - 7.0f * s;
-        shackle.startNewSubPath (sx, c.y - 1.0f * s);
-        shackle.lineTo (sx, top + 3.0f * s);
-        shackle.addCentredArc (c.x, top + 3.0f * s, 4.0f * s, 4.0f * s, 0, -juce::MathConstants<float>::halfPi,
-                               on ? juce::MathConstants<float>::halfPi : juce::MathConstants<float>::pi * 0.28f);
-        if (on) shackle.lineTo (c.x + 4.0f * s, c.y - 1.0f * s);
-        g.strokePath (shackle, juce::PathStrokeType (2.4f * s, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        const float zoom = (float) getHeight() / 27.0f;
+        const auto at = getLocalBounds().toFloat().getCentre() - juce::Point<float> (5 * zoom, 5 * zoom);
+        vfd::ui::drawPadlock (g, at, getToggleState(), aqua, zoom);
+        vfd::ui::paintHeld (g, getLocalBounds().toFloat(), down);
     }
 };
 
@@ -364,14 +405,7 @@ public:
         const float icon = 52.0f * s, gap = 18.0f * s, total = icon + gap + textW;
         const float x0 = r.getCentreX() - total * 0.5f, travel = down ? 3.0f * s : 0.0f;
         const auto die = juce::Rectangle<float> (x0, r.getCentreY() - icon * 0.5f + travel, icon, icon).reduced (3.0f * s);
-        g.setColour (juce::Colour (0xffd6f56f));
-        g.fillRoundedRectangle (die, 11.0f * s);
-        g.setColour (juce::Colour (0xffa7c94a));
-        g.drawRoundedRectangle (die, 11.0f * s, 2.0f * s);
-        g.setColour (juce::Colour (0xff29421a));
-        const float pip = 4.2f * s;
-        for (const auto& [px, py] : { std::pair { 0.27f, 0.27f }, { 0.73f, 0.27f }, { 0.5f, 0.5f }, { 0.27f, 0.73f }, { 0.73f, 0.73f } })
-            g.fillEllipse (juce::Rectangle<float> (2 * pip, 2 * pip).withCentre ({ die.getX() + die.getWidth() * px, die.getY() + die.getHeight() * py }));
+        vfd::ui::drawDie (g, die, lime, juce::Colour (0xff29421a));
         g.setColour (navy);
         g.drawText (label, juce::Rectangle<float> (x0 + icon + gap, r.getY() + travel, textW + 4.0f, r.getHeight()), juce::Justification::centredLeft, false);
     }
@@ -396,15 +430,15 @@ public:
     }
     void paint (juce::Graphics& g) override
     {
-        const auto s = (float) getHeight() / 32.0f;
-        const auto r = getLocalBounds().toFloat().reduced (1.0f * s);
+        const auto s = (float) getHeight() / 41.0f;
+        const auto r = getLocalBounds().toFloat().withSizeKeepingCentre ((float) getWidth(), 32.0f * s).reduced (1.0f * s);
         const bool over = isMouseOverOrDragging();
         g.setColour (dragging ? aqua : keyFill.withAlpha (isMouseButtonDown() ? 1.0f : 0.8f));
         g.fillRoundedRectangle (r, 7.0f * s);
         g.setColour (dragging ? aqua : aqua.withAlpha (over ? 0.6f : 0.26f));
         g.drawRoundedRectangle (r, 7.0f * s, 1.5f * s);
         // A grip (two columns of three dots), then DRAG.
-        const auto f = juce::Font (juce::FontOptions (face).withHeight (15.0f * s)).withExtraKerningFactor (0.04f);
+        const auto f = controlFont (face, 15, s, (float) getParentWidth() / StutterEditor::baseWidth).withExtraKerningFactor (0.04f);
         const juce::String label ("DRAG");
         const float textW = juce::GlyphArrangement::getStringWidth (f, label);
         const float dot = 2.6f * s, pitch = 4.4f * s, gap = 5.0f * s, gripW = dot + pitch;
@@ -415,6 +449,7 @@ public:
                 g.fillEllipse (x0 + (float) col * pitch, r.getCentreY() - pitch - dot * 0.5f + (float) row * pitch, dot, dot);
         g.setFont (f);
         g.drawText (label, juce::Rectangle<float> (x0 + gripW + gap, r.getY(), textW + 2.0f, r.getHeight()), juce::Justification::centredLeft, false);
+        vfd::ui::paintHeld (g, r, isMouseButtonDown());
     }
     void mouseEnter (const juce::MouseEvent&) override { repaint(); }
     void mouseExit (const juce::MouseEvent&) override { repaint(); }
@@ -451,6 +486,7 @@ public:
         setTitle ("Step lane");
         updateTooltip();
     }
+    ~Lane() override { if (gesture) editor.proc.endPatternEdit(); }
     bool slapLayer() const { return editor.proc.editLayer.load() == 1; }
     void updateTooltip()
     {
@@ -472,6 +508,7 @@ public:
         const float s = (float) getWidth() / laneArt.getWidth();
         g.addTransform (juce::AffineTransform::scale (s));
         const float W = laneArt.getWidth(), H = laneArt.getHeight();
+        g.fillAll (panel);
         const auto xOf = [W] (double t) { return (float) (t / numSteps * W); };
         const auto yOf = [H] (float v) { return H - 10.0f - v * (H - 22.0f); };
 
@@ -538,7 +575,7 @@ public:
             // The gate steps back: a faint outline to play against.
             g.setColour (aqua.withAlpha (0.07f));
             g.fillPath (shape);
-            g.setColour (gateStroke.withAlpha (0.3f));
+            g.setColour (gateStroke);
             g.strokePath (line, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         } else {
             g.setGradientFill ({ aqua.withAlpha (0.55f), 0, 8, aqua.withAlpha (0.06f), 0, H, false });
@@ -571,7 +608,7 @@ public:
             }
         }
         // Current step and playhead.
-        const double pos = editor.proc.uiPosition.load();
+        const double pos = editor.displayedPosition;
         const int cur = stepAt (pos, snap.swing);
         g.setColour (juce::Colours::white.withAlpha (0.045f));
         g.fillRect (xOf (stepStart (cur, snap.swing)), 4.0f, xOf (slotLength (cur, snap.swing)), H - 8.0f);
@@ -586,7 +623,7 @@ public:
     void drawSends (juce::Graphics& g, const StutterProcessor::Snapshot& snap, float W, float H) const
     {
         const auto xOf = [W] (double t) { return (float) (t / numSteps * W); };
-        const auto font = editor.font (13).withExtraKerningFactor (0.06f);
+        const auto font = editor.captionFont (13).withExtraKerningFactor (0.06f);
         for (int i = 0; i < numSteps; ++i) {
             const auto& c = snap.pattern[(size_t) i];
             const int owner = eventOwner (snap.pattern, i);
@@ -654,6 +691,9 @@ public:
     void mouseExit (const juce::MouseEvent&) override { if (! isMouseButtonDown() && activeOwner >= 0) { activeOwner = -1; repaint(); } }
     void mouseDown (const juce::MouseEvent& e) override
     {
+        editor.idle.userInput (vfd::ui::monotonicMs());
+        editor.proc.beginPatternEdit();
+        gesture = true;
         const auto snap = editor.proc.snapshot();
         const int i = stepUnder (e.position);
         drawing = false;
@@ -673,6 +713,7 @@ public:
     }
     void mouseDrag (const juce::MouseEvent& e) override
     {
+        editor.idle.userInput (vfd::ui::monotonicMs());
         if (! slapLayer() || e.mods.isPopupMenu()) return;
         if (! drawing && e.getDistanceFromDragStart() < 4) return;
         drawing = true;
@@ -693,6 +734,8 @@ public:
     void mouseUp (const juce::MouseEvent& e) override
     {
         if (slapLayer() && ! drawing && ! e.mods.isPopupMenu() && pressedOwner != -2) toggleSend (pressedOwner);
+        if (gesture) editor.proc.endPatternEdit();
+        gesture = false;
         drawing = false;
         pressedOwner = -2;
         if (! isMouseOver()) activeOwner = -1;
@@ -709,7 +752,7 @@ private:
     }
     StutterEditor& editor;
     int activeOwner = -1, pressedOwner = -2; // -2: no press to finish; -1: pressed a silent step
-    bool drawing = false, tooltipForSlap = false;
+    bool drawing = false, tooltipForSlap = false, gesture = false;
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -718,9 +761,10 @@ StutterEditor::StutterEditor (StutterProcessor& p)
     : AudioProcessorEditor (p), proc (p), shell (loadShell()),
       semiBold (juce::Typeface::createSystemTypefaceFor (BinaryData::ChakraPetchSemiBold_ttf, BinaryData::ChakraPetchSemiBold_ttfSize)),
       boldItalic (juce::Typeface::createSystemTypefaceFor (BinaryData::ChakraPetchBoldItalic_ttf, BinaryData::ChakraPetchBoldItalic_ttfSize)),
-      skin (std::make_unique<Skin> (semiBold))
+      skin (std::make_shared<Skin> (semiBold))
 {
     setLookAndFeel (skin.get());
+    tooltips = std::make_unique<vfd::ui::Tooltips> (*skin);
     setOpaque (true);
     addMouseListener (this, true); // cancel SAVE only on another key, including descendant controls
 
@@ -730,12 +774,20 @@ StutterEditor::StutterEditor (StutterProcessor& p)
     addKnob ("smooth", "SMOOTH", 724, 905, 42, 51, 6, 818, 968, 18, 19, false,
              "Gate edge time. Short is choppy; longer is rounder and click-free on subs. The attack is centred on the beat.");
     addKnob ("depth", "DEPTH", 864, 905, 42, 51, 6, 818, 968, 18, 19, false, "How far the gate closes between hits. FULL is silence.");
-    addKnob ("slapTime", "TIME", 460, 1118, 37, 45, 5, 1041, 1172, 16, 17, true,
-             "Slap time in ms. With LOCK on it follows the swing, so a downbeat's echo lands on the swung off-step. Dragging unlocks at the shown time up to 250 ms. Longer times stay locked; use LOCK to choose free time.");
-    addKnob ("slapFeedback", "FEEDBACK", 583, 1118, 37, 45, 5, 1041, 1172, 16, 17, true, "How many repeats each slap leaves.");
-    addKnob ("slapTone", "TONE", 707, 1118, 37, 45, 5, 1041, 1172, 16, 17, true, "Darkens or brightens the echoes. The tone sits inside the feedback, so repeats get darker.");
-    addKnob ("slapMix", "MIX", 833, 1118, 37, 45, 5, 1041, 1172, 16, 17, true, "Echo level over the gated sound. The dry level is unchanged.");
-    for (auto& k : knobs)
+    addKnob ("slapTime", "TIME", 432, 1118, 37, 45, 5, 1041, 1172, 16, 17, true,
+             "Slap time in ms. With SYNC on it follows the swing, so a downbeat's echo lands on the swung off-step. Dragging unlocks at the shown time up to 250 ms. Longer times stay synced; use SYNC to choose free time.");
+    addKnob ("slapFeedback", "FEEDBACK", 540, 1118, 37, 45, 5, 1041, 1172, 16, 17, true, "How many repeats each slap leaves.");
+    addKnob ("slapTone", "TONE", 648, 1118, 37, 45, 5, 1041, 1172, 16, 17, true, "Darkens or brightens the echoes. The tone sits inside the feedback, so repeats get darker.");
+    addKnob ("slapMix", "MIX", 756, 1118, 37, 45, 5, 1041, 1172, 16, 17, true, "Echo level over the gated sound. The dry level is unchanged.");
+    // The same attached Fine slider/undo gesture now drives BEFORE's drag readout.
+    addKnob ("output", "OUTPUT", 604, 530, 23, 30, 4, 494, 514, 12, 16, false,
+             "Output level. Drag up or down; double-click for 0 dB.");
+    for (auto& k : knobs) {
+        if (k->id == "swing") k->slider.onContext = [this] {
+            proc.lockSwing = ! proc.lockSwing;
+            swingLock->setToggleState (proc.lockSwing, juce::dontSendNotification);
+            repaint();
+        };
         if (k->id == "slapTime")
             k->slider.beforeDrag = [this] {
                 if (param ("slapLock") < 0.5f) return true;
@@ -747,6 +799,7 @@ StutterEditor::StutterEditor (StutterProcessor& p)
                 setParam ("slapLock", 0.0f);
                 return true;
             };
+    }
 
     lane = std::make_unique<Lane> (*this);
     addAndMakeVisible (*lane);
@@ -758,7 +811,16 @@ StutterEditor::StutterEditor (StutterProcessor& p)
     rollFrom->onClick = [this] { proc.rollFrom = proc.rollFrom + 1 >= (int) Family::count ? -1 : proc.rollFrom + 1; repaint(); };
     presetMenu = std::make_unique<ScreenKey> ("Grooves", ScreenKey::Style::overlay, semiBold);
     presetMenu->setTooltip ("Browse the factory grooves by folder, and your saved grooves in USER.");
-    presetMenu->onClick = [this] { showPresetMenu(); };
+    presetMenu->onClick = [this] { if (! naming) showPresetMenu(); };
+    presetDropdown = std::make_unique<ScreenKey> ("Preset menu", ScreenKey::Style::down, semiBold);
+    presetDropdown->onClick = presetMenu->onClick;
+    for (auto* b : { presetMenu.get(), presetDropdown.get() }) {
+        vfd::ui::openMenuOnPress (*b);
+        // Defer menu creation until JUCE has finished its initiating button handler.
+        b->onClick = [safe = juce::Component::SafePointer<StutterEditor> (this)] {
+            juce::MessageManager::callAsync ([safe] { if (safe && ! safe->naming) safe->showPresetMenu(); });
+        };
+    }
     saveKey = std::make_unique<ScreenKey> ("Save groove", ScreenKey::Style::key, semiBold);
     saveKey->label = [this] { return juce::String (naming ? "OK" : "SAVE"); };
     saveKey->lit = [this] { return naming; };
@@ -767,12 +829,12 @@ StutterEditor::StutterEditor (StutterProcessor& p)
     saveKey->onClick = [this] { if (naming) finishNaming (true); else beginNaming(); };
     prev = std::make_unique<ScreenKey> ("Previous groove", ScreenKey::Style::left, semiBold);
     next = std::make_unique<ScreenKey> ("Next groove", ScreenKey::Style::right, semiBold);
-    prev->onClick = [this] { proc.stepGroove (-1); repaint(); };
-    next->onClick = [this] { proc.stepGroove (1); repaint(); };
+    prev->onClick = [this] { if (! naming) { proc.stepGroove (-1); repaint(); } };
+    next->onClick = [this] { if (! naming) { proc.stepGroove (1); repaint(); } };
     prev->setTooltip ("Previous groove (the factory grooves, then your USER grooves)");
     next->setTooltip ("Next groove (the factory grooves, then your USER grooves)");
     randomKey = std::make_unique<ScreenKey> ("Random groove", ScreenKey::Style::shuffle, semiBold);
-    randomKey->onClick = [this] { proc.loadRandomGroove(); repaint(); };
+    randomKey->onClick = [this] { if (! naming) { proc.loadRandomGroove(); repaint(); } };
     randomKey->setTooltip ("Random groove: loads one of the factory grooves or your USER grooves. NEW GROOVE makes a brand-new one instead.");
     nameEditor.setTitle ("Groove name");
     nameEditor.setMultiLine (false);
@@ -832,7 +894,7 @@ StutterEditor::StutterEditor (StutterProcessor& p)
     }
     timingKeys[0]->setTooltip ("Dotted: every step is 1.5 times the RATE, so the groove stretches across the bar line. Click again for straight.");
     timingKeys[1]->setTooltip ("Triplet: every step is two thirds of the RATE, so three steps fit where two did. Click again for straight.");
-    for (auto* key : { presetMenu.get(), rollFrom.get(), saveKey.get(), randomKey.get(), prev.get(), next.get(), subSafe.get(),
+    for (auto* key : { presetMenu.get(), presetDropdown.get(), rollFrom.get(), saveKey.get(), randomKey.get(), prev.get(), next.get(), subSafe.get(),
                        nudgeEarlier.get(), nudgeLater.get() })
         addAndMakeVisible (*key);
     for (auto& key : rateKeys) addAndMakeVisible (*key);
@@ -845,17 +907,6 @@ StutterEditor::StutterEditor (StutterProcessor& p)
             [safe = juce::Component::SafePointer<StutterEditor> (this)] { if (safe != nullptr) safe->midiKey->dragEnded(); });
     };
 
-    outputDrag = std::make_unique<Knob::Fine>();
-    outputDrag->setSliderStyle (juce::Slider::RotaryVerticalDrag);
-    outputDrag->setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-    outputDrag->setMouseDragSensitivity (240);
-    outputDrag->setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
-    outputDrag->setTitle ("Output");
-    outputDrag->setTooltip ("Output level. Drag up or down; double-click for 0 dB.");
-    outputAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, "output", *outputDrag);
-    outputDrag->setDoubleClickReturnValue (true, 0.0);
-    addAndMakeVisible (*outputDrag);
-
     swingLock = std::make_unique<LockButton>();
     swingLock->setToggleState (proc.lockSwing, juce::dontSendNotification);
     swingLock->onClick = [this] { proc.lockSwing = swingLock->getToggleState(); };
@@ -864,13 +915,21 @@ StutterEditor::StutterEditor (StutterProcessor& p)
     dice->onClick = [this] { proc.rollNewGroove(); repaint(); };
     addAndMakeVisible (*dice);
 
+    undoKey = std::make_unique<PlateKey> ("UNDO", semiBold);
+    redoKey = std::make_unique<PlateKey> ("REDO", semiBold);
+    undoKey->setClickingTogglesState (false); redoKey->setClickingTogglesState (false);
+    undoKey->onClick = [this] { proc.undoPattern(); repaint(); };
+    redoKey->onClick = [this] { proc.redoPattern(); repaint(); };
+    undoKey->setTooltip ("Undo the last complete groove edit, drag, nudge, NEW GROOVE or preset load. 64 steps; Cmd-Z stays with the host.");
+    redoKey->setTooltip ("Redo the groove edit you undid.");
+    addAndMakeVisible (*undoKey); addAndMakeVisible (*redoKey);
     slapSwitch = std::make_unique<SlapSwitch> (semiBold);
     buttonAttachments.push_back (std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "slapOn", *slapSwitch));
     addAndMakeVisible (*slapSwitch);
-    lockKey = std::make_unique<PlateKey> ("LOCK", semiBold);
+    lockKey = std::make_unique<PlateKey> (vfd::ui::words::sync, semiBold);
     gapsKey = std::make_unique<PlateKey> ("GAPS", semiBold);
     wideKey = std::make_unique<PlateKey> ("WIDE", semiBold);
-    lockKey->setTooltip ("Echo time follows the swing: a downbeat's slap lands exactly on the swung off-step.");
+    lockKey->setTooltip ("Sync echo time to the swing. Switch off for milliseconds.");
     gapsKey->setTooltip ("Echoes only sound while the gate is closed: call and response.");
     wideKey->setTooltip ("Offsets the right echo by 14 ms for width. The lows stay mono.");
     for (const auto& [key, id] : { std::pair { lockKey.get(), "slapLock" }, { gapsKey.get(), "slapGaps" }, { wideKey.get(), "slapWide" } }) {
@@ -880,6 +939,45 @@ StutterEditor::StutterEditor (StutterProcessor& p)
 
     const auto theme = vfd::themeFor ("STUTTER-STEP");
     infoButton = std::make_unique<vfd::InfoButton> (theme, semiBold);
+    infoButton->paintKey = [this, theme, face = semiBold] (juce::Graphics& g, juce::Rectangle<float> bounds, bool over, bool down) {
+        // BEFORE's molded seat and lettering; shared INFO owns the light and all behaviour.
+        const juce::Graphics::ScopedSaveState saved (g);
+        const auto keyScale = juce::jmin (bounds.getWidth() / 96.0f, bounds.getHeight() / 38.0f);
+        g.addTransform (juce::AffineTransform::scale (keyScale).translated (
+            bounds.getX() + (bounds.getWidth() - 96.0f * keyScale) * 0.5f,
+            bounds.getY() + (bounds.getHeight() - 38.0f * keyScale) * 0.5f));
+        const juce::Rectangle<float> socket (1, 1, 94, 36);
+        g.setColour (juce::Colours::black.withAlpha (0.44f));
+        g.fillRoundedRectangle (socket.translated (0, 1), 11);
+        g.setGradientFill (juce::ColourGradient (theme.socket.darker (0.5f), 0, 1,
+                                                theme.socket.brighter (0.32f), 0, 37, false));
+        g.fillRoundedRectangle (socket, 10);
+        g.setColour (theme.accent.withAlpha (0.25f));
+        g.drawRoundedRectangle (socket.reduced (0.5f), 10, 0.8f);
+        g.setColour (juce::Colours::black.withAlpha (0.73f));
+        g.fillRoundedRectangle ({ 5, 4, 86, 29 }, 8);
+        const auto cap = juce::Rectangle<float> (7, down ? 7.0f : 5.0f, 82, 26);
+        if (! down) {
+            g.setColour (theme.keyBottom.darker (0.7f));
+            g.fillRoundedRectangle (cap.translated (0, 3), 7);
+        }
+        const auto top = over ? theme.keyTop.brighter (0.12f) : theme.keyTop;
+        g.setGradientFill (juce::ColourGradient (top, 0, cap.getY(), theme.keyBottom,
+                                                0, cap.getBottom(), false));
+        g.fillRoundedRectangle (cap, 7);
+        g.setColour (juce::Colours::white.withAlpha (down ? 0.30f : 0.75f));
+        g.drawRoundedRectangle (cap.reduced (0.65f), 6.2f, 0.8f);
+        g.setColour (theme.accent.withAlpha (0.24f));
+        g.drawHorizontalLine (static_cast<int> (cap.getBottom() - 2), 15, 81);
+        vfd::ui::paintHeld (g, cap, down, 7);
+        g.setFont (vfd::font (face, 12.5f).withExtraKerningFactor (0.16f));
+        g.setColour (theme.keyInk);
+        g.drawText ("INFO", cap.translated (0, -0.3f), juce::Justification::centred, false);
+        if (infoButton->hasKeyboardFocus (true)) {
+            g.setColour (theme.accent);
+            g.drawRoundedRectangle (socket.reduced (0.5f), 10, 1.5f);
+        }
+    };
     infoButton->setName ("INFO");
     infoOverlay = std::make_unique<vfd::InfoOverlay> ("STUTTER-STEP", theme, BinaryData::VfdLogo_svg, BinaryData::VfdLogo_svgSize, semiBold);
     infoButton->onClick = [this] { infoOverlay->open (infoButton.get()); };
@@ -890,17 +988,12 @@ StutterEditor::StutterEditor (StutterProcessor& p)
     setResizeLimits (juce::roundToInt (baseWidth * 0.8f), juce::roundToInt (baseWidth * 0.8f * cropH / cropW),
                      juce::roundToInt (baseWidth * 1.5f), juce::roundToInt (baseWidth * 1.5f * cropH / cropW));
     if (auto* constrainer = getConstrainer()) constrainer->setFixedAspectRatio ((double) cropW / cropH);
-    juce::Rectangle<int> userArea { 0, 0, 1440, 900 };
-    if (const auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
-        userArea = display->userBounds.toNearestInt();
-    const auto fits = [userArea] (float sc) { return baseWidth * sc <= userArea.getWidth() && baseWidth * sc * cropH / cropW + 60 <= userArea.getHeight(); };
     const float savedScale = proc.editorScale.load();
-    float initial = savedScale > 0 && fits (savedScale) ? savedScale : 1.0f;
-    if (! fits (initial)) { initial = 0.8f; for (const float sc : menuScales) if (sc <= 1.0f && fits (sc)) initial = sc; }
+    const float initial = savedScale > 0 ? savedScale : 1.0f;
     setSize (juce::roundToInt (baseWidth * initial), juce::roundToInt (baseWidth * initial * cropH / cropW));
     sizeReady = true;
     lastKey = displayKey();
-    startTimerHz (30);
+    startTimer (33);
     hostKeys.apply();
 }
 
@@ -909,8 +1002,7 @@ StutterEditor::~StutterEditor()
     stopTimer();
     removeMouseListener (this);
     buttonAttachments.clear();
-    outputAttachment.reset();
-    for (auto& k : knobs) k->attachment.reset();
+    for (auto& k : knobs) { k->slider.cancelDrag(); k->attachment.reset(); }
     setLookAndFeel (nullptr);
 }
 
@@ -928,7 +1020,10 @@ void StutterEditor::addKnob (const char* id, const char* label, float cx, float 
     s.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     s.sensitivity = rFace > 100 ? 360 : 220;
     s.setMouseDragSensitivity (s.sensitivity);
-    s.setScrollWheelEnabled (true);
+    vfd::ui::configureSlider (s);
+    s.beginEdit = [this] { proc.beginPatternEdit(); };
+    s.endEdit = [this] { proc.endPatternEdit(); };
+    s.onValueChange = [this, &s] { if (s.editing) proc.markEdited(); idle.userInput (vfd::ui::monotonicMs()); repaint(); };
     s.setMouseCursor (juce::MouseCursor::UpDownResizeCursor);
     s.setTooltip (juce::String (tooltip) + " Shift-drag for fine moves; double-click to reset.");
     k->attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, id, s);
@@ -948,7 +1043,21 @@ juce::Rectangle<int> StutterEditor::toEditor (juce::Rectangle<float> art) const
 
 juce::Font StutterEditor::font (float height, bool italic) const
 {
-    return juce::Font (juce::FontOptions (italic ? boldItalic : semiBold).withHeight (height));
+    return vfd::ui::textFont (italic ? boldItalic : semiBold, height, vfd::ui::minimumTextPx * cropW / baseWidth);
+}
+
+juce::Font StutterEditor::captionFont (float height) const
+{
+    // Screen captions keep BEFORE's exact artwork height, including requests below 10 editor px.
+    return juce::Font (juce::FontOptions (semiBold).withHeight (height));
+}
+
+void StutterEditor::caption (juce::Graphics& g, const juce::String& t, juce::Rectangle<float> r, float size, juce::Colour c,
+                             juce::Justification j, float kerning) const
+{
+    g.setFont (captionFont (size).withExtraKerningFactor (kerning));
+    g.setColour (c);
+    g.drawText (t, r, j, false);
 }
 
 void StutterEditor::text (juce::Graphics& g, const juce::String& t, juce::Rectangle<float> r, float size, juce::Colour c,
@@ -967,7 +1076,10 @@ float StutterEditor::param (const juce::String& id) const
 
 void StutterEditor::setParam (const juce::String& id, float value)
 {
+    idle.userInput (vfd::ui::monotonicMs());
+    const StutterProcessor::PatternEdit edit (proc);
     if (auto* parameter = proc.apvts.getParameter (id)) {
+        proc.markEdited();
         parameter->beginChangeGesture();
         parameter->setValueNotifyingHost (parameter->convertTo0to1 (value));
         parameter->endChangeGesture();
@@ -976,8 +1088,10 @@ void StutterEditor::setParam (const juce::String& id, float value)
 
 void StutterEditor::showPresetMenu()
 {
-    constexpr int userItemBase = 1000, saveItem = 2000, revealItem = 2001;
+    if (naming) return;
+    constexpr int userItemBase = 1000, saveItem = 2000000000, revealItem = 2000000001;
     juce::PopupMenu menu;
+    menu.setLookAndFeel (skin.get());
     juce::String folder;
     const auto groove = proc.getGrooveInfo();
     juce::PopupMenu sub;
@@ -992,19 +1106,31 @@ void StutterEditor::showPresetMenu()
     const auto files = StutterProcessor::userGrooveFiles();
     const int loaded = proc.userGrooveIndex();
     juce::PopupMenu user;
-    for (int i = 0; i < files.size(); ++i)
-        user.addItem (userItemBase + i, files[i].getFileNameWithoutExtension(), true, i == loaded);
+    juce::String currentFolder;
+    juce::PopupMenu userFolder;
+    const auto flushUser = [&] { if (currentFolder.isNotEmpty()) user.addSubMenu (currentFolder, userFolder); };
+    for (int i = 0; i < files.size(); ++i) {
+        if (files[i].getParentDirectory() == StutterProcessor::userGrooveRoot())
+            user.addItem (userItemBase + i, files[i].getFileNameWithoutExtension(), true, i == loaded);
+        else {
+            const auto f = files[i].getParentDirectory().getFileName();
+            if (f != currentFolder) { flushUser(); currentFolder = f; userFolder = {}; }
+            userFolder.addItem (userItemBase + i, files[i].getFileNameWithoutExtension(), true, i == loaded);
+        }
+    }
+    flushUser();
     if (files.isEmpty()) user.addItem (-1, "No saved grooves yet: press SAVE", false);
     menu.addSeparator();
     menu.addSubMenu ("USER", user, true, nullptr, loaded >= 0);
     menu.addSeparator();
-    menu.addItem (saveItem, "Save Groove...");
-    menu.addItem (revealItem, "Show User Grooves Folder", StutterProcessor::userGrooveRoot().isDirectory());
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (presetMenu.get()),
-                        [safe = juce::Component::SafePointer<StutterEditor> (this), files] (int result) {
+    menu.addItem (saveItem, "Save preset...");
+    menu.addItem (revealItem, "Show presets folder");
+    menu.showMenuAsync (vfd::ui::menuOptions (*presetMenu),
+                        [safe = juce::Component::SafePointer<StutterEditor> (this), files, keepLookAlive = skin] (int result) {
                             if (safe == nullptr || result <= 0) return;
                             if (result == saveItem) safe->beginNaming();
-                            else if (result == revealItem) StutterProcessor::userGrooveRoot().revealToUser();
+                            else if (result == revealItem) vfd::ui::revealPresetFolder (StutterProcessor::userGrooveRoot());
+                            else if (safe->naming) return;
                             else if (result >= userItemBase) {
                                 if (! safe->proc.loadUserGroove (files[result - userItemBase]))
                                     juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Groove not loaded",
@@ -1019,8 +1145,25 @@ void StutterEditor::beginNaming()
 {
     if (naming) return;
     naming = true;
+    saveFlow = {};
+    pendingSaveBytes = proc.userGrooveBytes();
+    const juce::Component::SafePointer<StutterEditor> safe (this);
+    const auto originalName = proc.getGrooveInfo().name;
+    const auto originalFile = proc.userGrooveFileFor (originalName);
+    pendingSaveFileFor = [safe, originalName, originalFile] (const juce::String& candidate) {
+            if (! safe) return juce::File();
+            const auto name = StutterProcessor::saveGrooveName (candidate);
+            return name.equalsIgnoreCase (originalName) ? originalFile
+                : originalFile.getParentDirectory().getChildFile (name + StutterProcessor::grooveExtension);
+        };
+    saveBackend = vfd::ui::presetFileBackend (pendingSaveFileFor,
+        [safe] (const juce::String& candidate) {
+            return safe && StutterProcessor::cleanGrooveName (candidate).isNotEmpty() ? safe->pendingSaveBytes : juce::MemoryBlock();
+        });
     saveProblem.clear();
     nameEditor.setText (StutterProcessor::cleanGrooveName (proc.getGrooveInfo().name), false);
+    nameEditor.setEnabled (true);
+    nameEditor.setTooltip ("Saves the groove captured when SAVE opened. Preset browsing pauses until you finish or cancel.");
     nameEditor.setVisible (true);
     nameEditor.toFront (false);
     nameEditor.selectAll();
@@ -1033,15 +1176,54 @@ void StutterEditor::finishNaming (bool save)
 {
     if (! naming) return;
     if (save) {
-        const auto result = proc.saveUserGroove (nameEditor.getText());
-        if (result.failed()) { saveProblem = result.getErrorMessage(); repaint(); return; } // keep the field open
-        flash ("SAVED TO USER");
+        if (saveFlow.stage == vfd::ui::SaveStage::collision) return;
+        saveFlow.name = StutterProcessor::cleanGrooveName (nameEditor.getText()).toStdString();
+        saveFlow.submit (saveBackend);
+        if (saveFlow.stage == vfd::ui::SaveStage::collision) {
+            juce::PopupMenu collision;
+            collision.setLookAndFeel (skin.get());
+            collision.addItem (1, "Replace"); collision.addItem (2, "Save a copy"); collision.addItem (3, "Cancel");
+            collision.showMenuAsync (vfd::ui::menuOptions (*saveKey).withInitiallySelectedItem (2),
+                [safe = juce::Component::SafePointer<StutterEditor> (this), keepLookAlive = skin] (int result) {
+                    if (safe && safe->naming) safe->chooseSaveCollision (result == 1 ? vfd::ui::CollisionChoice::replace
+                        : result == 2 ? vfd::ui::CollisionChoice::copy : vfd::ui::CollisionChoice::cancel);
+                });
+        }
+        refreshSaveFlow();
+        return;
     }
+    saveFlow.cancel();
     naming = false;
     saveProblem.clear();
     nameEditor.setVisible (false);
     if (isShowing()) grabKeyboardFocus();
     saveKey->repaint();
+    repaint();
+}
+
+void StutterEditor::chooseSaveCollision (vfd::ui::CollisionChoice choice)
+{
+    saveFlow.choose (choice, saveBackend);
+    refreshSaveFlow();
+}
+
+void StutterEditor::refreshSaveFlow()
+{
+    saveProblem = juce::String::fromUTF8 (saveFlow.reason.c_str());
+    if (saveProblem.isNotEmpty() && ! saveProblem.startsWith ("Enter"))
+        saveProblem += "\n" + pendingSaveFileFor (juce::String::fromUTF8 (saveFlow.name.c_str())).getFullPathName();
+    saveKey->setTooltip (saveProblem.isNotEmpty() ? saveProblem : "Save this groove to USER.");
+    nameEditor.setTooltip (saveProblem);
+    nameEditor.setEnabled (saveFlow.stage != vfd::ui::SaveStage::collision);
+    if (saveFlow.stage == vfd::ui::SaveStage::saved) {
+        // Host-side state/program changes can still arrive while the name is open.
+        // Save the captured subject, and rename the live groove only if it still matches.
+        const bool currentIsSaved = proc.userGrooveBytes() == pendingSaveBytes;
+        const auto savedName = juce::String::fromUTF8 (saveFlow.savedName.c_str());
+        if (currentIsSaved) proc.didSaveUserGroove (savedName, pendingSaveFileFor (savedName));
+        finishNaming (false);
+        flash (currentIsSaved ? "SAVED TO USER" : "SAVED ORIGINAL GROOVE");
+    }
     repaint();
 }
 
@@ -1057,34 +1239,38 @@ void StutterEditor::resized()
     refreshShell();
     for (auto& k : knobs) k->slider.setBounds (toEditor (k->hit()));
     lane->setBounds (toEditor (laneArt));
-    layerKeys[0]->setBounds (toEditor (toolRowArt.withWidth (62)));
-    layerKeys[1]->setBounds (toEditor (toolRowArt.withX (262).withWidth (62)));
-    nudgeEarlier->setBounds (toEditor (toolRowArt.withX (nudgeCaptionArt.getX() - 40).withWidth (36)));
-    nudgeLater->setBounds (toEditor (toolRowArt.withX (nudgeCaptionArt.getRight() + 4).withWidth (36)));
-    timingKeys[0]->setBounds (toEditor (toolRowArt.withX (782).withWidth (74)));
-    timingKeys[1]->setBounds (toEditor (toolRowArt.withX (860).withWidth (74)));
-    rollFrom->setBounds (toEditor ({ 196, 194, 360, 30 }));
-    presetMenu->setBounds (toEditor ({ 188, 226, 530, 46 }));
-    // SAVE, then random and the arrows spaced as a group, ending on the counter's right edge.
-    saveKey->setBounds (toEditor ({ 726, 230, 66, 38 }));
-    nameEditor.setBounds (toEditor ({ 190, 228, 526, 42 }));
-    nameEditor.applyFontToAllText (font (30.0f * scale(), true));
-    randomKey->setBounds (toEditor ({ 800, 230, 40, 38 }));
-    prev->setBounds (toEditor ({ 846, 230, 40, 38 }));
-    next->setBounds (toEditor ({ 892, 230, 40, 38 }));
+    const float zoom = (float) getWidth() / baseWidth;
+    const auto seat = [this, zoom] (ScreenKey& key, juce::Rectangle<float> r) { key.setSeat (toEditor (r), zoom); };
+    seat (*layerKeys[0], toolRowArt.withWidth (62));
+    seat (*layerKeys[1], toolRowArt.withX (262).withWidth (62));
+    seat (*nudgeEarlier, toolRowArt.withX (nudgeCaptionArt.getX() - 40).withWidth (36));
+    seat (*nudgeLater, toolRowArt.withX (nudgeCaptionArt.getRight() + 4).withWidth (36));
+    seat (*timingKeys[0], toolRowArt.withX (782).withWidth (74));
+    seat (*timingKeys[1], toolRowArt.withX (860).withWidth (74));
+    seat (*rollFrom, { 196, 190, 350, 30 });
+    // Preserve BEFORE's name baseline. The audit's five actions fit to its right without shrinking the name.
+    seat (*presetMenu, presetNameArt);
+    seat (*presetDropdown, { 662, 230, 40, 38 });
+    seat (*randomKey, { 708, 230, 40, 38 });
+    seat (*prev, { 754, 230, 40, 38 });
+    seat (*next, { 800, 230, 40, 38 });
+    seat (*saveKey, { 846, 230, 88, 38 });
+    nameEditor.setBounds (toEditor (presetNameArt));
+    nameEditor.applyFontToAllText (font (30, true).withHeight (30.0f * scale()));
     for (int i = 0; i < (int) rateKeys.size(); ++i)
-        rateKeys[(size_t) i]->setBounds (toEditor ({ 196.0f + 56.0f * (float) i, 514, 52, 32 }));
-    subSafe->setBounds (toEditor (subSafeArt));
-    outputDrag->setBounds (toEditor (outputArt));
-    midiKey->setBounds (toEditor (midiArt));
-    swingLock->setBounds (toEditor ({ 446, 620, 36, 36 }));
+        seat (*rateKeys[(size_t) i], { 196.0f + 56.0f * (float) i, 514, 52, 32 });
+    seat (*subSafe, subSafeArt);
+    midiKey->setBounds (toEditor (midiArt.withSizeKeepingCentre (midiArt.getWidth(), 41)));
+    swingLock->setBounds (toEditor ({ 444, 622, 41, 41 }));
     dice->setBounds (toEditor ({ 585, 662, 310, 108 }));
-    slapSwitch->setBounds (toEditor ({ 290, 1046, 96, 40 }));
-    lockKey->setBounds (toEditor ({ 182, 1104, 68, 52 }));
-    gapsKey->setBounds (toEditor ({ 256, 1104, 68, 52 }));
-    wideKey->setBounds (toEditor ({ 330, 1104, 68, 52 }));
+    undoKey->setBounds (toEditor ({ 585, 784, 100, 41 }));
+    redoKey->setBounds (toEditor ({ 697, 784, 100, 41 }));
+    slapSwitch->setBounds (toEditor ({ 270, 1046, 96, 41 }));
+    lockKey->setBounds (toEditor ({ 178, 1104, 58, 52 }));
+    gapsKey->setBounds (toEditor ({ 244, 1104, 58, 52 }));
+    wideKey->setBounds (toEditor ({ 310, 1104, 58, 52 }));
     infoButton->setBounds (toEditor ({ 485, 1230, 150, 56 }));
-    infoOverlay->setBounds (getLocalBounds());
+    infoOverlay->setEditorBounds (getLocalBounds(), {baseWidth, juce::roundToInt (float(baseWidth) * cropH / cropW)});
     if (sizeReady) proc.editorScale = (float) getWidth() / baseWidth;
 }
 
@@ -1104,6 +1290,9 @@ void StutterEditor::applyScale (float sc)
 
 void StutterEditor::mouseDown (const juce::MouseEvent& e)
 {
+    idle.userInput (vfd::ui::monotonicMs());
+    if (naming && (e.eventComponent == prev.get() || e.eventComponent == next.get() || e.eventComponent == randomKey.get()
+        || e.eventComponent == presetMenu.get() || e.eventComponent == presetDropdown.get())) return;
     if (naming && e.eventComponent != saveKey.get()
         && (dynamic_cast<juce::Button*> (e.eventComponent) != nullptr || e.eventComponent == midiKey.get()))
         finishNaming (false);
@@ -1113,15 +1302,13 @@ void StutterEditor::mouseDown (const juce::MouseEvent& e)
     juce::Rectangle<int> userArea { 0, 0, 1440, 900 };
     if (const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect (getScreenBounds()))
         userArea = display->userBounds.toNearestInt();
-    const float current = (float) getWidth() / baseWidth;
-    for (size_t i = 0; i < menuScales.size(); ++i) {
-        const float sc = menuScales[i];
-        const bool fits = baseWidth * sc <= userArea.getWidth() && baseWidth * sc * cropH / cropW + 60 <= userArea.getHeight();
-        menu.addItem ((int) i + 1, juce::String (juce::roundToInt (sc * 100)) + "%", fits, std::abs (current - sc) < 0.01f);
-    }
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(),
-                        [safe = juce::Component::SafePointer<StutterEditor> (this)] (int result) {
-                            if (safe != nullptr && result > 0) safe->applyScale (menuScales[(size_t) result - 1]);
+    const juce::Point<int> base { baseWidth, juce::roundToInt ((double) baseWidth * cropH / cropW) };
+    menu.setLookAndFeel (skin.get());
+    vfd::ui::addSizeMenuItems (menu, base, userArea, juce::roundToInt ((float) getWidth() / baseWidth * 100));
+    const int fit = vfd::ui::largestFittingSize (base, userArea);
+    menu.showMenuAsync (vfd::ui::menuOptions (*this),
+                        [safe = juce::Component::SafePointer<StutterEditor> (this), fit, keepLookAlive = skin] (int result) {
+                            if (safe && result > 0) safe->applyScale ((result == 1000 ? fit : result) / 100.0f);
                         });
 }
 
@@ -1159,38 +1346,42 @@ void StutterEditor::drawScreen (juce::Graphics& g) const
 {
     const auto snap = proc.snapshot();
     const auto gr = proc.getGrooveInfo();
-    // Row A: ROLL FROM is a child key; counter on the right.
     const bool user = gr.presetIndex < 0 && gr.user.isNotEmpty();
     const int userIndex = user ? proc.userGrooveIndex() : -1;
     const bool flashing = juce::Time::getMillisecondCounterHiRes() < flashUntil;
-    const juce::String counter = naming ? (saveProblem.isNotEmpty() ? saveProblem.toUpperCase() : juce::String ("NAME THIS GROOVE, THEN RETURN"))
+    // Keep the audit's short actionable SAVE errors and the full reason/path on hover.
+    const juce::String counter = naming ? (saveProblem.isNotEmpty() ? (saveProblem.startsWith ("Enter") ? "Type a groove name." : "Can't write. Check folder.") : "NAME, THEN RETURN")
         : flashing ? flashText
         : gr.presetIndex >= 0 ? "FACTORY " + juce::String (gr.presetIndex + 1) + " / " + juce::String (numFactoryGrooves)
         : user ? (userIndex >= 0 ? "USER " + juce::String (userIndex + 1) + " / " + juce::String (StutterProcessor::userGrooveFiles().size()) : juce::String ("USER"))
         : "SEED " + juce::String ((int) gr.seed).paddedLeft ('0', 5);
-    const bool counterLit = naming || flashing;
-    text (g, counter, { 560, 194, 374, 30 }, 15, counterLit ? lime : glassMuted, juce::Justification::centredRight, false, 0.14f);
-    if (naming) return drawLanes (g, snap);
-    // Row B: groove name, family chip. A factory groove shows its folder, a saved one USER; a rolled one is marked
-    // NEW in lime, so it never reads as a preset. Name and chip end before SAVE.
-    const bool rolled = gr.presetIndex < 0 && ! user;
-    const juce::String fam = rolled ? "NEW " + juce::String::charToString (0x00B7) + " " + familyName (gr.family)
-                                    : user ? juce::String ("USER") : juce::String (factoryGroove (gr.presetIndex).folder);
-    const auto chipColour = rolled ? lime : aqua;
-    const auto chipFont = font (13).withExtraKerningFactor (0.16f);
-    const float chipW = juce::GlyphArrangement::getStringWidth (chipFont, fam) + 18.0f;
-    const juce::String name = gr.name + (gr.edited ? " *" : "");
-    const auto nameFont = font (34, true);
-    const float nameW = juce::jmin (juce::jmin (430.0f, 714.0f - 196.0f - 14.0f - chipW - 28.0f),
-                                    juce::GlyphArrangement::getStringWidth (nameFont, name) + 4.0f);
-    g.setFont (nameFont);
-    g.setColour (glassText);
-    g.drawFittedText (name, juce::Rectangle<float> (196, 228, nameW, 42).toNearestInt(), juce::Justification::centredLeft, 1, 0.75f);
-    const juce::Rectangle<float> chip { 196 + nameW + 14, 236, chipW, 26 };
-    g.setColour (chipColour.withAlpha (0.45f));
-    g.drawRoundedRectangle (chip, 6.0f, 1.5f);
-    text (g, fam, chip, 13, chipColour, juce::Justification::centred, false, 0.16f);
-    text (g, juce::String::charToString (0x25BE), { chip.getRight() + 8, 236, 20, 26 }, 16, glassMuted, juce::Justification::centred);
+    text (g, counter, screenHeaderArt.withX (560).withWidth (374), 15, naming || flashing ? lime : glassMuted, juce::Justification::centredRight, false, 0.14f);
+    if (! naming) {
+        const bool rolled = gr.presetIndex < 0 && ! user;
+        const juce::String fam = rolled ? "NEW " + juce::String::charToString (0x00B7) + " " + familyName (gr.family)
+                                        : user ? juce::String ("USER") : juce::String (factoryGroove (gr.presetIndex).folder);
+        const auto chipColour = rolled ? lime : aqua;
+        // Keep this tag at BEFORE's exact size; the general text floor enlarged both type and pill.
+        const auto chipFont = juce::Font (juce::FontOptions (semiBold).withHeight (13.0f)).withExtraKerningFactor (0.16f);
+        const float chipW = juce::GlyphArrangement::getStringWidth (chipFont, fam) + 18.0f;
+        const juce::String marker = gr.edited ? " *" : "";
+        const auto nameFont = font (34, true);
+        const float nameW = juce::jmin (presetNameArt.getWidth() - 14.0f - chipW,
+                                        juce::GlyphArrangement::getStringWidth (nameFont, gr.name + marker) + 4.0f);
+        g.setFont (nameFont);
+        g.setColour (glassText);
+        const auto nameBounds = presetNameArt.withWidth (nameW);
+        // Ellipsize only the name; the edited marker and family chip retain their own space.
+        const float markerW = juce::GlyphArrangement::getStringWidth (nameFont, marker);
+        g.drawText (gr.name, nameBounds.withTrimmedRight (markerW), juce::Justification::centredLeft, true);
+        if (gr.edited) g.drawText (marker, nameBounds.withWidth (markerW).withRightX (nameBounds.getRight()), juce::Justification::centredRight, false);
+        const juce::Rectangle<float> chip { 196 + nameW + 14, 236, chipW, 26 };
+        g.setColour (chipColour.withAlpha (0.45f));
+        g.drawRoundedRectangle (chip, 6.0f, 1.5f);
+        g.setFont (chipFont);
+        g.setColour (chipColour);
+        g.drawText (fam, chip, juce::Justification::centred, false);
+    }
     drawLanes (g, snap);
 }
 
@@ -1200,40 +1391,19 @@ void StutterEditor::drawLanes (juce::Graphics& g, const StutterProcessor::Snapsh
     // fall, and how long the 16 steps last on the right. TIMING moves both.
     const double cycle = numSteps * StutterProcessor::stepBeats (snap.rate, snap.timing), unit = cycle <= 4.0 + 1.0e-9 ? 1.0 : 4.0;
     for (int k = 0; k * unit < cycle - 1.0e-9; ++k)
-        text (g, juce::String (k + 1), { laneArt.getX() + (float) (k * unit / cycle) * laneArt.getWidth() + 3, 418, 30, 18 }, 13, glassMuted);
-    text (g, spanText (cycle), { 814, 418, 120, 18 }, 13, snap.timing != 0 ? aqua : glassMuted, juce::Justification::centredRight, false, 0.14f);
-    text (g, "NUDGE", nudgeCaptionArt, 12, glassMuted, juce::Justification::centred, false, 0.16f);
+        caption (g, juce::String (k + 1), { laneArt.getX() + (float) (k * unit / cycle) * laneArt.getWidth() + 3, 418, 30, 18 }, 13, glassMuted);
+    caption (g, spanText (cycle), { 814, 418, 120, 18 }, 13, snap.timing != 0 ? aqua : glassMuted, juce::Justification::centredRight, 0.14f);
+    caption (g, "NUDGE", nudgeCaptionArt, 12, glassMuted, juce::Justification::centred, 0.16f);
     g.setColour (aqua.withAlpha (0.14f));
     g.fillRect (juce::Rectangle<float> (196, 482, 738, 1));
-    // Bottom row labels, OUTPUT readout, meter.
-    text (g, "RATE", { 196, 494, 100, 16 }, 12, glassMuted, juce::Justification::centredLeft, false, 0.16f);
-    text (g, "SUB SAFE", subSafeArt.withY (494).withHeight (16), 12, glassMuted, juce::Justification::centredLeft, false, 0.16f);
-    text (g, "OUTPUT", outputArt.withY (494).withHeight (16), 12, glassMuted, juce::Justification::centredLeft, false, 0.16f);
-    text (g, "MIDI", midiArt.withY (494).withHeight (16), 12, glassMuted, juce::Justification::centredLeft, false, 0.16f);
-    const auto out = outputArt.reduced (1);
-    g.setColour (keyFill.withAlpha (0.8f));
-    g.fillRoundedRectangle (out, 7);
-    g.setColour (aqua.withAlpha (outputDrag->hasKeyboardFocus (true) ? 0.9f : 0.26f));
-    g.drawRoundedRectangle (out, 7, 1.5f);
-    const float outDb = param ("output");
-    text (g, (outDb > 0.04f ? "+" : outDb < -0.04f ? juce::String::fromUTF8 ("\xe2\x88\x92") : juce::String()) + juce::String (std::abs (outDb), 1) + " dB",
-          out, 16, glassText, juce::Justification::centred);
-    text (g, juce::String (juce::roundToInt (snap.bpm)) + " BPM", { meterArt.getX(), 494, 110, 16 }, 11, glassMuted, juce::Justification::centredLeft, false, 0.16f);
-    text (g, proc.uiPlaying.load() ? "PLAYING" : "FREE RUN", { meterArt.getRight() - 110, 494, 110, 16 }, 11,
-          proc.uiPlaying.load() ? aqua : glassMuted, juce::Justification::centredRight, false, 0.16f);
-    for (int ch = 0; ch < 2; ++ch) {
-        const float y = 516.0f + ch * 16.0f;
-        text (g, ch == 0 ? "L" : "R", { meterArt.getX(), y - 2, 14, 15 }, 11, glassMuted);
-        const juce::Rectangle<float> bar { meterArt.getX() + 18, y, meterArt.getWidth() - 18, 11 };
-        const float level = ch == 0 ? meterLeft : meterRight;
-        const float db = juce::Decibels::gainToDecibels (level, -60.0f);
-        const float fill = juce::jlimit (0.0f, 1.0f, (db + 48.0f) / 48.0f);
-        for (float x = bar.getX(); x < bar.getRight() - 1; x += 12.0f) {
-            const bool on = (x - bar.getX()) / bar.getWidth() < fill;
-            g.setColour (on ? (db > -1.0f && x > bar.getRight() - 30 ? juce::Colour (0xffff8a6a) : aqua) : aqua.withAlpha (0.10f));
-            g.fillRoundedRectangle ({ x, y, 9.0f, 11.0f }, 2.0f);
-        }
-    }
+    caption (g, "RATE", { 196, 494, 100, 16 }, 12, glassMuted, juce::Justification::centredLeft, 0.16f);
+    caption (g, "SUB SAFE", subSafeArt.withY (494).withHeight (16), 12, glassMuted, juce::Justification::centredLeft, 0.16f);
+    caption (g, "OUTPUT", outputArt.withY (494).withHeight (16), 12, glassMuted, juce::Justification::centredLeft, 0.16f);
+    caption (g, "MIDI", midiArt.withY (494).withHeight (16), 12, glassMuted, juce::Justification::centredLeft, 0.16f);
+    caption (g, juce::String (juce::roundToInt (snap.bpm)) + " BPM", { meterArt.getX(), 494, 110, 16 }, 11, glassMuted, juce::Justification::centredLeft, 0.16f);
+    caption (g, proc.uiPlaying.load() ? "PLAYING" : "FREE RUN", { meterArt.getRight() - 110, 494, 110, 16 }, 11,
+             proc.uiPlaying.load() ? aqua : glassMuted, juce::Justification::centredRight, 0.16f);
+
 }
 
 void StutterEditor::drawPlates (juce::Graphics& g) const
@@ -1255,12 +1425,11 @@ void StutterEditor::drawPlates (juce::Graphics& g) const
     embossed (number, { x0, 960, nW + 4, 34 }, 30, ink, juce::Justification::centredLeft, false, 0.0f);
     embossed (word, { x0 + nW + 10, 968, wW + 6, 24 }, 16, ink, juce::Justification::centredLeft, false, 0.14f);
 
-    const float slapAlpha = snap.slapOn ? 1.0f : 0.45f;
-    embossed ("SLAP", { 184, 1050, 100, 34 }, 28, ink, juce::Justification::centredLeft, true, 0.0f);
+    embossed ("SLAP", { 178, 1050, 90, 34 }, 28, ink, juce::Justification::centredLeft, true, 0.0f);
     juce::String hint = ! snap.slapOn ? "Slap is off"
-                      : snap.slapLock ? "Locked to swing " + juce::String::charToString (0x00B7) + " " + juce::String (juce::roundToInt (snap.slapSeconds() * 1000.0)) + " ms"
-                      : "Free time " + juce::String::charToString (0x00B7) + " drag TIME";
-    text (g, hint, { 182, 1166, 230, 18 }, 13, ink.withAlpha (0.72f * slapAlpha));
+                      : snap.slapLock ? "Follows swing"
+                      : "Free time";
+    text (g, hint, { 178, 1166, 210, 18 }, 13, juce::Colour (0xff1d4a4a));
 }
 
 float StutterEditor::knobNormalised (const Knob& k) const
@@ -1276,6 +1445,7 @@ float StutterEditor::knobNormalised (const Knob& k) const
 juce::String StutterEditor::knobValueText (const Knob& k) const
 {
     const float v = param (k.id);
+    if (k.id == "output") return (v > 0.04f ? "+" : v < -0.04f ? juce::String::fromUTF8 ("−") : juce::String()) + juce::String (std::abs (v), 1) + " dB";
     if (k.id == "length" || k.id == "slapFeedback" || k.id == "slapMix") return percent (v / 100.0);
     if (k.id == "smooth") return juce::String (v, v < 10 ? 1 : 0) + " ms";
     if (k.id == "depth") {
@@ -1290,6 +1460,17 @@ juce::String StutterEditor::knobValueText (const Knob& k) const
 
 void StutterEditor::drawKnob (juce::Graphics& g, const Knob& k) const
 {
+    if (k.id == "output") {
+        const auto r = outputArt.reduced (1);
+        const bool focus = k.slider.hasKeyboardFocus (true);
+        g.setColour (keyFill.withAlpha (0.8f));
+        g.fillRoundedRectangle (r, 7);
+        g.setColour (aqua.withAlpha (focus ? 0.9f : k.slider.isMouseOverOrDragging() ? 0.6f : 0.26f));
+        g.drawRoundedRectangle (r, 7, focus ? 2.0f : 1.5f);
+        text (g, knobValueText (k), r, 16, glassText, juce::Justification::centred);
+        vfd::ui::paintHeld (g, r, k.slider.isMouseButtonDown());
+        return;
+    }
     const bool dim = k.slapGroup && param ("slapOn") < 0.5f;
     const float n = juce::jlimit (0.0f, 1.0f, knobNormalised (k));
     const float angle = startAngle + sweep * n;
@@ -1310,9 +1491,12 @@ void StutterEditor::drawKnob (juce::Graphics& g, const Knob& k) const
     }
     if (k.labelY > 0) {
         const float a = dim ? 0.45f : 1.0f;
-        text (g, k.label, { k.cx - 90, k.labelY + 1, 180, k.labelSize + 4 }, k.labelSize, juce::Colours::white.withAlpha (0.45f * a), juce::Justification::centred, false, 0.16f);
-        text (g, k.label, { k.cx - 90, k.labelY, 180, k.labelSize + 4 }, k.labelSize, ink.withAlpha (a), juce::Justification::centred, false, 0.16f);
-        text (g, knobValueText (k), { k.cx - 90, k.valueY, 180, k.valueSize + 4 }, k.valueSize, ink.withAlpha (a), juce::Justification::centred);
+        const float labelHeight = juce::jmax (15.0f, k.labelSize);
+        const float valueHeight = juce::jmax (15.0f, k.valueSize);
+        const float halfWidth = 90.0f;
+        text (g, k.label, { k.cx - halfWidth, k.labelY + 1, 2 * halfWidth, labelHeight + 4 }, k.labelSize, juce::Colours::white.withAlpha (0.45f * a), juce::Justification::centred, false, 0.16f);
+        text (g, k.label, { k.cx - halfWidth, k.labelY, 2 * halfWidth, labelHeight + 4 }, k.labelSize, ink.withAlpha (a), juce::Justification::centred, false, 0.16f);
+        text (g, knobValueText (k), { k.cx - halfWidth, k.valueY, 2 * halfWidth, valueHeight + 4 }, k.valueSize, ink.withAlpha (a), juce::Justification::centred);
     }
 }
 
@@ -1336,22 +1520,34 @@ std::uint64_t StutterEditor::displayKey() const
 
 void StutterEditor::timerCallback()
 {
-    const float peakL = proc.uiPeakLeft.exchange (0.0f), peakR = proc.uiPeakRight.exchange (0.0f);
-    meterLeft = juce::jmax (peakL, meterLeft * 0.82f);
-    meterRight = juce::jmax (peakR, meterRight * 0.82f);
+    const auto now = vfd::ui::monotonicMs();
+    const int interval = idle.pollIntervalMs (isShowing());
+    if (getTimerInterval() != interval) startTimer (interval);
+    const bool moving = idle.markersMoving (proc.audioActivity, now);
+    const float oldLed = ledLevel;
+    proc.peakLeft.consume(); proc.peakRight.consume();
+    const double oldPosition = displayedPosition;
+    if (moving) displayedPosition = proc.uiPosition.load();
     const float closed = StutterProcessor::closedGain (param ("depth") / 100.0f);
-    ledLevel = closed >= 0.999f ? 0.35f : juce::jlimit (0.0f, 1.0f, (proc.uiGate.load() - closed) / (1.0f - closed));
-    if (param ("bypass") > 0.5f) ledLevel = 0.0f;
+    if (moving) ledLevel = closed >= 0.999f ? 0.35f : juce::jlimit (0.0f, 1.0f, (proc.uiGate.load() - closed) / (1.0f - closed));
+    if (param ("bypass") > 0.5f || ! moving) ledLevel = 0;
     if (swingLock->getToggleState() != proc.lockSwing) swingLock->setToggleState (proc.lockSwing, juce::dontSendNotification);
-    lane->updateTooltip(); // the layer can change from a host state
-
+    undoKey->setEnabled (proc.undoCount() > 0); redoKey->setEnabled (proc.redoCount() > 0);
+    lane->updateTooltip();
     const auto key = displayKey();
     if (key != lastKey) {
         lastKey = key;
+        idle.userInput (now);
+        const auto gr = proc.getGrooveInfo();
+        const int user = proc.userGrooveIndex();
+        const auto files = StutterProcessor::userGrooveFiles();
+        const auto folder = gr.presetIndex >= 0 ? juce::String (factoryGroove (gr.presetIndex).folder)
+            : user >= 0 ? "USER / " + files[user].getRelativePathFrom (StutterProcessor::userGrooveRoot()) : juce::String ("NEW GROOVE");
+        const auto tip = vfd::ui::presetTooltip (gr.name, folder);
+        presetMenu->setTooltip (tip); presetDropdown->setTooltip (tip);
         repaint();
-        return;
+    } else {
+        if (std::bit_cast<std::uint64_t> (oldPosition) != std::bit_cast<std::uint64_t> (displayedPosition)) lane->repaint();
+        if (std::bit_cast<std::uint32_t> (oldLed) != std::bit_cast<std::uint32_t> (ledLevel)) repaint (toEditor ({ ledCentre.x - 30, ledCentre.y - 30, 60, 60 }));
     }
-    lane->repaint();
-    repaint (toEditor ({ ledCentre.x - 30, ledCentre.y - 30, 60, 60 }));
-    repaint (toEditor (meterArt));
 }

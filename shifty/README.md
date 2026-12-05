@@ -1,8 +1,17 @@
-# SHIFTY 0.6.0
+# SHIFTY 0.6.2
 
 SHIFTY is a formant effect for bass. It changes the "mouth" of a sound (its resonances: bigger and darker, or smaller and brighter, or a different vowel) while the notes stay where they are. Put it after a bass synth or on an audio track. It accepts mono or stereo audio and makes no sound on its own.
 
 This build is a **VST3 and Audio Unit (AU) effect for Apple Silicon Macs running macOS 12 or later**.
+
+## What's new in 0.6.2
+
+- The full preset row is on every page: name/menu, shuffle, previous/next, SAVE and favourite. Arrows and shuffle browse the entire factory/USER bank. PRESETS retains search, folders and favourites.
+- The lime die makes a new variation. Locked controls hold; locking everything gives an unlock hint.
+- SAVE keeps both fields after an error. Reusing a name asks Replace / Save a copy / Cancel, initially selecting the copy. Nothing announces success before a verified file write.
+- Readable text, equal-width live digits, 10× Shift precision, larger held key targets, native suite menus/tooltips and a scrolling INFO page.
+- Silent displays park while the DSP continues; short meter hits survive between redraws. The LCD's baked smudges are removed.
+- All 143 baseline state/audio fixtures recall exactly. Sound, parameter/state formats, plug-in identity and window dimensions are preserved.
 
 ## What's new in 0.6.0
 
@@ -139,7 +148,7 @@ ENV and YOI need the latest engines. They do nothing on the original 0.4.2 sound
 
 ## Presets
 
-**PRESETS** lists factory and user sounds. Use **FACTORY / USER / FAV** and the folder menu to filter, and the search box to find a name. Double-click a row to load it, or use the arrow keys on any page: ← ↑ previous, → ↓ next, through the list as filtered. Click the star column, or the star on SOUND, to mark a favourite (save a RANDOM variation first). Click the **die** beside the PRESETS heading to load a random preset from the list as filtered (it skips the original 0.4.2 sounds unless you are in the Classic folder).
+**PRESETS** lists factory and user sounds. Use **FACTORY / USER / FAV**, folders and search to filter this list. Double-click a row to load it. The row on every page opens a native preset menu; its shuffle and arrows use the whole factory/USER bank. Click either star to mark a favourite after saving a new variation.
 
 | Folder | Sounds | What's in it |
 | --- | --- | --- |
@@ -156,7 +165,7 @@ ENV and YOI need the latest engines. They do nothing on the original 0.4.2 sound
 
 New versions of all 24 originals, rebuilt on the new engines, sit in the matching folders under the same names.
 
-**Save your own:** choose **SAVE AS**, type a name, and optionally a folder. Use **FOLDERS** to pick an existing folder, or type a new name to create one. Press Return. Presets are `.shifty` files in `~/Library/Application Support/SHIFTY/Presets/<Folder>/`. Saving with a name that already exists in that folder replaces that one preset; nothing else is ever changed. A saved preset remembers its engine. Presets from 0.4 load on the original sound, like projects.
+**Save your own:** choose **SAVE**, type a name and optionally a folder. **FOLDERS** picks an existing folder; typing one creates it. Return or SAVE submits. A duplicate asks Replace / Save a copy / Cancel; the copy starts at `Name 2`. Errors retain your typing. Presets keep their `.shifty` format in `~/Library/Application Support/SHIFTY/Presets/<Folder>/` and remember their engine.
 
 ## Window size
 
@@ -189,7 +198,7 @@ cmake -S . -B build -DJUCE_SOURCE_DIR=/absolute/path/to/JUCE -DCMAKE_BUILD_TYPE=
 cmake --build build --target Shifty_VST3 Shifty_AU --parallel 4
 ```
 
-The plug-ins are `build/Shifty_artefacts/Release/VST3/SHIFTY.vst3` and `build/Shifty_artefacts/Release/AU/SHIFTY.component`. The AU identity is type `aufx`, subtype `Shf1`, manufacturer `Yoib`, bundle ID `com.yoiboi.shifty`. The build does not install anything. Pass version `0.6.0` to the installer build script.
+The plug-ins are `build/Shifty_artefacts/Release/VST3/SHIFTY.vst3` and `build/Shifty_artefacts/Release/AU/SHIFTY.component`. The AU identity is type `aufx`, subtype `Shf1`, manufacturer `Yoib`, bundle ID `com.yoiboi.shifty`. The build does not install anything. Pass version `0.6.2` to the installer build script.
 
 The editor's shell art, `Assets/DeviceShell-editor.png`, and its glow mask, `Assets/ShellGlow.png`, are baked from the generated device photo `Assets/DeviceShell-fullbleed.png`. To rebuild them (Python 3 with numpy and Pillow):
 

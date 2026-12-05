@@ -11,6 +11,7 @@
 #include "FeatureTests.h"
 #include "../Source/UI/ShiftyEditor.h"
 #include "Tests/HostKeysTest.h"
+#include "NativeMenuTestHelpers.h"
 
 #include <functional>
 #include <iostream>
@@ -39,7 +40,7 @@ inline juce::Component* findNamed(juce::Component& root, const juce::String& nam
 inline void pump(int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil(ms); }
 
 /** A left click through the editor's window, as the host delivers it. */
-inline void click(juce::Component& editor, juce::Point<int> local)
+inline void click(juce::Component& editor, juce::Point<int> local, int settleMs = 30)
 {
     auto* peer = editor.getPeer();
     if (peer == nullptr) return;
@@ -50,7 +51,7 @@ inline void click(juce::Component& editor, juce::Point<int> local)
                            juce::MouseInputSource::defaultOrientation, t);
     peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at, juce::ModifierKeys(),
                            juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, t + 30);
-    pump(30);
+    if (settleMs > 0) pump(settleMs);
 }
 
 inline juce::String loadedKey(const ShiftyProcessor& processor)
@@ -113,19 +114,25 @@ void checkArrowBrowsing(Checks& checks)
         host.loadFactoryPreset(0);
         editor.refreshForTesting();
         bool forward = true, highlight = true, originals = false;
-        for (int i = 1; i <= total; ++i) {
+        for (int i = 1; i <= total+2; ++i) {
             editor.stepPresetForTesting(1);
-            forward = forward && loadedKey(host) == bankKey(static_cast<size_t>(i % total));
-            highlight = highlight && editor.selectedPresetForTesting() == i % total && visible();
+            const int index=i%(total+2);
+            const auto expected=index<total?bankKey((size_t)index):
+                (index==total?juce::String("User/Arrow One"):juce::String("User/Keys/Arrow Two"));
+            forward=forward && loadedKey(host)==expected;
+            if(i%(total+2)<total)highlight=highlight && editor.selectedPresetForTesting()==i%(total+2) && visible();
             originals = originals || host.isOriginalSound();
         }
         checks.require(forward, "the next-preset arrow steps through the list in order and wraps to the top");
         checks.require(highlight, "the list's highlight follows the loaded preset and stays in view");
         checks.require(originals, "the arrows reach the original 0.4.2 sounds when the list shows them");
         bool backward = true;
-        for (int i = 1; i <= total; ++i) {
+        for (int i = 1; i <= total+2; ++i) {
             editor.stepPresetForTesting(-1);
-            backward = backward && loadedKey(host) == bankKey(static_cast<size_t>((total - i) % total));
+            const int index=(total+2-i)%(total+2);
+            const auto expected=index<total?bankKey((size_t)index):
+                (index==total?juce::String("User/Arrow One"):juce::String("User/Keys/Arrow Two"));
+            backward=backward && loadedKey(host)==expected;
         }
         checks.require(backward, "the previous-preset arrow steps back in order and wraps to the bottom");
 
@@ -138,75 +145,34 @@ void checkArrowBrowsing(Checks& checks)
         host.redo();
         checks.require(undone && loadedKey(host) == after, "an arrow load is one Undo step");
 
-        // A folder: only its presets, in order, wrapping. Growl holds no original sound; Classic holds only them.
-        for (const char* folder : { "Growl", "Classic" }) {
-            std::vector<int> expected;
-            for (int i = 0; i < total; ++i)
-                if (juce::String(bank[static_cast<size_t>(i)].folder) == folder) expected.push_back(i);
-            editor.selectPresetFilterForTesting(0, folder);
-            host.loadFactoryPreset(expected.front());
-            editor.refreshForTesting();
-            bool inOrder = editor.presetCountForTesting() == static_cast<int>(expected.size());
-            bool onlyOriginals = true, noOriginals = true;
-            for (size_t i = 1; i <= expected.size(); ++i) {
-                editor.stepPresetForTesting(1);
-                inOrder = inOrder && loadedKey(host) == bankKey(static_cast<size_t>(expected[i % expected.size()]));
-                onlyOriginals = onlyOriginals && host.isOriginalSound();
-                noOriginals = noOriginals && !host.isOriginalSound();
-            }
-            checks.require(inOrder, juce::String("with the ") + folder + " folder chosen the arrows stay in it, in order, wrapping");
-            checks.require(juce::String(folder) == "Classic" ? onlyOriginals : noOriginals,
-                           juce::String("the ") + folder + " folder's arrows include the originals only if the list does");
+        // Filters/search affect the library only; all preset arrows use factory then USER.
+        for(const auto* folder:{"Growl","Classic"}) {
+            editor.selectPresetFilterForTesting(0,folder);host.loadFactoryPreset(0);editor.refreshForTesting();
+            editor.stepPresetForTesting(1);
+            checks.require(loadedKey(host)==bankKey(1),juce::String("arrows use the whole bank with ")+folder+" filtered");
         }
-
-        // A search: only the matching names.
-        if (auto* search = dynamic_cast<juce::TextEditor*>(findNamed(editor, "Search presets"))) {
-            // TextEditor reports typing asynchronously; refreshing the list reads the search at once.
-            search->setText("throat", false);
-            editor.selectPresetFilterForTesting(0, {});
-            bool matches = editor.presetCountForTesting() > 1;
-            for (int i = 0; i < editor.presetCountForTesting() + 1; ++i) {
-                editor.stepPresetForTesting(1);
-                matches = matches && host.currentPresetName().containsIgnoreCase("throat");
-            }
-            checks.require(matches, "with a search the arrows step only through the names it finds");
-            search->setText({}, false);
-            editor.selectPresetFilterForTesting(0, {});
-        } else {
-            checks.require(false, "the PRESETS page has its search field");
-        }
-
-        // USER: the saved files, in the list's order. The loaded factory sound is not in it, so the
-        // arrows start at the top (next) or the bottom (previous).
-        const auto files = host.userPresetFiles();
-        editor.selectPresetFilterForTesting(1, {});
+        if(auto* search=dynamic_cast<juce::TextEditor*>(findNamed(editor,"Search presets"))) {
+            search->setText("throat",false);editor.selectPresetFilterForTesting(0,{});
+            host.loadFactoryPreset(0);editor.refreshForTesting();editor.stepPresetForTesting(1);
+            checks.require(loadedKey(host)==bankKey(1),"search does not restrict whole-bank arrows");
+            search->setText({},false);
+        }else checks.require(false,"library search exists");
+        const auto files=host.userPresetFiles();
+        host.loadFactoryPreset(total-1);editor.refreshForTesting();editor.stepPresetForTesting(1);
+        const bool firstUser=host.currentPresetName()==files[0].getFileNameWithoutExtension();
         editor.stepPresetForTesting(1);
-        const bool firstUser = host.currentPresetName() == files[0].getFileNameWithoutExtension();
+        const bool secondUser=host.currentPresetName()==files[1].getFileNameWithoutExtension();
         editor.stepPresetForTesting(1);
-        const bool secondUser = host.currentPresetName() == files[1].getFileNameWithoutExtension();
-        editor.stepPresetForTesting(1);
-        checks.require(files.size() == 2 && firstUser && secondUser
-                           && host.currentPresetName() == files[0].getFileNameWithoutExtension(),
-                       "the USER tab's arrows load the saved presets in list order and wrap");
-        editor.selectPresetFilterForTesting(0, "Growl");
+        checks.require(files.size()==2 && firstUser && secondUser && loadedKey(host)==bankKey(0),
+            "factory then USER order wraps to the first factory preset");
         editor.stepPresetForTesting(-1);
-        checks.require(host.currentPresetFolder() == "Growl" && editor.selectedPresetForTesting() == editor.presetCountForTesting() - 1,
-                       "from a sound the list doesn't show, the previous arrow starts at the bottom");
-
-        // A RANDOM variation is not in the list: the arrows go on from the highlighted row.
-        editor.selectPresetFilterForTesting(0, {});
-        host.loadFactoryPreset(10);
-        editor.refreshForTesting();
-        host.randomizeParameters();
-        editor.refreshForTesting();
-        const bool variation = host.currentPresetName() == "Random Variation";
-        editor.stepPresetForTesting(1);
-        const bool nextAfter = loadedKey(host) == bankKey(11);
-        host.randomizeParameters();
-        editor.refreshForTesting();
-        editor.stepPresetForTesting(-1);
-        checks.require(variation && nextAfter && loadedKey(host) == bankKey(10),
-                       "after RANDOM the arrows step from the preset the list highlights");
+        checks.require(host.currentPresetName()==files[1].getFileNameWithoutExtension(),"previous wraps from first factory to last USER");
+        editor.selectPresetFilterForTesting(0,{});host.loadFactoryPreset(10);editor.refreshForTesting();
+        host.randomizeParameters();editor.refreshForTesting();
+        const bool variation=host.currentPresetName().startsWith(juce::String::fromUTF8("NEW · "));
+        editor.stepPresetForTesting(1);const bool nextAfter=loadedKey(host)==bankKey(11);
+        host.randomizeParameters();editor.refreshForTesting();editor.stepPresetForTesting(-1);
+        checks.require(variation && nextAfter && loadedKey(host)==bankKey(10),"NEW keeps the last saved arrow anchor");
 
         // The save panel holds the arrows: the sound being saved can't change under it.
         editor.showPageForTesting(ShiftyEditor::Page::presets);
@@ -232,7 +198,7 @@ void checkArrowBrowsing(Checks& checks)
                        "Return, space, Tab, letters, Cmd-Z and Shift-Cmd-Z are left to the host and change nothing");
     }
     root.deleteRecursively();
-    checks.section("arrow keys: the PRESETS list as shown, in order, wrapping, one Undo step each; other keys are the host's");
+    checks.section("arrow keys: whole factory then USER bank, in order, wrapping, one Undo step each; other keys are the host's");
 }
 
 // SH-F2: typed values read their units and vowel names; tooltips name controls in plain English.
@@ -341,7 +307,7 @@ void checkPresetWheelAndStar(Checks& checks)
         };
         wheel(0.0f, 1.0f, false, 20); // to the top
         checks.require(editor.firstVisiblePresetForTesting() == 0, "the wheel scrolls the list to the top");
-        // Rows at 100% are 35 * 849 / 1317 = 22.6 px; a macOS trackpad pixel is 0.5 / 256 of wheel delta.
+        // Rows at 100% are 42 * 849 / 1317 = 27.1 px; a macOS trackpad pixel is 0.5 / 256 of wheel delta.
         const float pixel = 0.5f / 256.0f;
         checks.require(wheel(0.0f, -pixel, true, 30) == 1, "30 px of trackpad scroll moves the list one row, not 30");
         checks.require(wheel(0.0f, -3.0f * pixel, true, 20) == 3, "momentum keeps following the fingers (90 px, about 4 rows)");
@@ -363,7 +329,7 @@ void checkPresetWheelAndStar(Checks& checks)
             const int favorites = editor.favoriteCountForTesting();
             host.randomizeParameters();
             editor.refreshForTesting();
-            checks.require(host.currentPresetName() == "Random Variation" && !star->isEnabled()
+            checks.require(host.currentPresetName().startsWith(juce::String::fromUTF8("NEW · ")) && !star->isEnabled()
                                && star->getTooltip().contains("saved"),
                            "after RANDOM the star is off, and its tooltip says a preset must be saved first");
             star->onClick(); // what a click would run
@@ -375,7 +341,7 @@ void checkPresetWheelAndStar(Checks& checks)
             editor.refreshForTesting();
             checks.require(star->isEnabled(), "a factory preset can be a favourite");
             editor.showPageForTesting(ShiftyEditor::Page::presets);
-            checks.require(!star->isVisible(), "the star shows on SOUND only");
+            checks.require(star->isVisible(), "the preset row star stays available on PRESETS");
         }
     }
     root.deleteRecursively();
@@ -425,10 +391,15 @@ inline int runHostKeysTests()
         probe.currentPreset = [&processor] { return processor.currentPresetFolder() + " / " + processor.currentPresetName(); };
         probe.blankSpot = editorPoint(editor, 110.0f, 980.0f); // the shell's left edge, beside the SHIFT knob
         const auto engine = processor.engineMode();
-        const float segment = engine == EngineMode::talk ? 0.5f : engine == EngineMode::mouth ? 1.5f : 2.5f;
+        const auto* engineButton = findNamed(editor, "Engine " + juce::String(engine == EngineMode::talk ? "TALK"
+            : engine == EngineMode::mouth ? "MOUTH" : "CLASSIC"));
+        expect(engineButton != nullptr, "the current engine has a named selector target");
         probe.controlSpots = { editorPoint(editor, 351.0f, 755.0f),                          // the SHIFT knob
-                               editorPoint(editor, 433.0f, 1168.0f),                         // RANDOM
-                               editorPoint(editor, 540.0f + 400.0f * segment / 3.0f, 222.0f) }; // the engine selector, on the engine in use
+                               editorPoint(editor, 433.0f, 1168.0f) };                      // RANDOM
+        // The old selector coordinate now hits the preset menu. Generic control tests
+        // must not demand that an OPEN native menu pass Return through to the host.
+        if (engineButton != nullptr)
+            probe.controlSpots.push_back(editor.getLocalPoint(engineButton, engineButton->getLocalBounds().getCentre()));
         probe.openTextField = [&editor]() -> juce::TextEditor* {
             // As a user would: the PRESETS tab, then a click in the search field.
             click(editor, editorPoint(editor, 878.0f, 137.0f));
@@ -469,6 +440,49 @@ inline int runHostKeysTests()
                 // The shared check typed a space into the search; start from an empty one.
                 auto* search = dynamic_cast<juce::TextEditor*>(findNamed(editor, "Search presets"));
                 if (search != nullptr) search->setText({}, true);
+                editor.selectPresetFilterForTesting(0, {});
+                click(editor, blank);
+
+                // Exercise both queued preset openers through the peer. Close the actual
+                // modal menu first (cancel and chosen result), then check the host keys.
+                // No long settle here: a background CLI process loses menus on JUCE's timer.
+                editor.showPageForTesting(ShiftyEditor::Page::sound);
+                for (const auto* opener : { "Preset menu", "Preset dropdown" }) {
+                    for (const int result : { 0, 1, 10001 }) {
+                        processor.loadFactoryPreset(1);
+                        editor.refreshForTesting();
+                        auto* button = findNamed(editor, opener);
+                        expect(button != nullptr, juce::String(opener)+" exists");
+                        if (button == nullptr) continue;
+                        const auto beforeMenu = loadedKey(processor);
+                        click(editor, editor.getLocalPoint(button, button->getLocalBounds().getCentre()), 0);
+                        auto popup = nativeMenu::waitForPopup();
+                        expect(popup != nullptr, juce::String(opener)+" opens its queued native menu");
+                        if (popup == nullptr) continue;
+                        if (result == 0) juce::PopupMenu::dismissAllActiveMenus();
+                        else popup->exitModalState(result); // JUCE's chosen-item completion path
+                        nativeMenu::finishClose();
+                        const auto when = juce::String(opener)+(result==0?" dismissed":result==1?" chosen":" Save chosen");
+                        expect(popup == nullptr && juce::Component::getCurrentlyModalComponent()==nullptr,
+                            when+": no hidden modal menu remains");
+                        if (result == 10001) {
+                            auto* field=findNamed(editor,"Preset name");
+                            expect(editor.savingForTesting() && focused()==field,when+": visible name field keeps typing");
+                            expect(press(juce::KeyPress::escapeKey),when+": Escape closes naming");
+                        } else {
+                            expect(loadedKey(processor)==(result==0?beforeMenu:bankKey(0)),when+": correct preset result");
+                        }
+                        const auto* f=focused();
+                        expect(f==nullptr || f==&editor,when+": no hidden control keeps keyboard focus");
+                        const bool returnFree=!press(juce::KeyPress::returnKey);
+                        const bool spaceFree=!press(juce::KeyPress::spaceKey);
+                        const bool tabFree=!press(juce::KeyPress::tabKey);
+                        expect(returnFree && spaceFree && tabFree && !press('a')
+                            && !press('z',juce::ModifierKeys::commandModifier),when+": Return, space, Tab, letters and Cmd-Z reach the host");
+                        expect(juce::Component::getCurrentlyModalComponent()==nullptr,when+": host keys do not reopen a menu");
+                    }
+                }
+                // Leave the existing arrow/undo checks on the same known preset and focus.
                 editor.selectPresetFilterForTesting(0, {});
                 click(editor, blank);
 
@@ -543,7 +557,7 @@ inline int runHostKeysTests()
                 pump(juce::MouseEvent::getDoubleClickTimeout() + 50);
                 const int shownRow = listIndex() - editor.firstVisiblePresetForTesting();
                 const int visibleRow = shownRow == 2 ? 1 : 2; // a row that is not the loaded preset
-                const auto rowSpot = editorPoint(editor, 500.0f, 302.0f + 35.0f * static_cast<float>(visibleRow) + 17.0f);
+                const auto rowSpot = editorPoint(editor, 500.0f, 295.0f + 36.0f * static_cast<float>(visibleRow) + 18.0f);
                 click(editor, rowSpot);
                 const int row = editor.firstVisiblePresetForTesting() + visibleRow;
                 const auto rowKey = editor.presetItemForTesting(row);
@@ -564,8 +578,8 @@ inline int runHostKeysTests()
                     press(juce::KeyPress::returnKey);
                     expect(typing && search->getText() == "th" && focused() == &editor && loadedKey(processor) == beforeReturn,
                            "Return in the search field ends the search without loading a row (focus on the editor)");
-                    const bool browsed = press(juce::KeyPress::rightKey) && processor.currentPresetName().containsIgnoreCase("th");
-                    expect(browsed, "after the search the arrows browse the names it found");
+                    const bool browsed = press(juce::KeyPress::rightKey) && loadedKey(processor)!=beforeReturn;
+                    expect(browsed, "after the search the arrows browse the whole bank");
                     search->setText({}, true);
                 } else {
                     expect(false, "the PRESETS page has its search field");
@@ -590,7 +604,7 @@ inline int runHostKeysTests()
                 processor.loadFactoryPreset(20);
                 editor.refreshForTesting();
                 click(editor, editorPoint(editor, 433.0f, 1168.0f));
-                const bool variation = processor.currentPresetName() == "Random Variation" && focused() == &editor;
+                const bool variation = processor.currentPresetName().startsWith(juce::String::fromUTF8("NEW · ")) && focused() == &editor;
                 const auto rolled = valuesOf(processor);
                 const bool returnFree = !press(juce::KeyPress::returnKey) && valuesOf(processor) == rolled;
                 press(juce::KeyPress::rightKey);

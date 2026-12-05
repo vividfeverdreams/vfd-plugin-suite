@@ -41,12 +41,16 @@ const juce::Rectangle<float> outputValueBounds {226, 1288, 144, 34};
 constexpr int pageCount = 5;
 const juce::Rectangle<float> pageTabs[] { {591, 116, 62, 42}, {653, 116, 60, 42}, {713, 116, 60, 42},
                                           {773, 116, 68, 42}, {841, 116, 75, 42} };
-const juce::Rectangle<float> engineSelectorBounds {540, 202, 400, 40};
-const juce::Rectangle<float> engineLockBounds {505, 200, 30, 44}; // centred between the star and the selector
-const juce::Rectangle<float> motionTabBounds {180, 202, 330, 40};
-const juce::Rectangle<float> folderChipBounds {640, 204, 290, 38};
-const juce::Rectangle<float> randomPresetBounds {318, 203, 42, 42};
-const juce::Rectangle<float> favoriteStarBounds {462, 200, 42, 48}; // the star beside the preset name on SOUND
+const juce::Rectangle<float> engineSelectorBounds {645, 247, 295, 42};
+const juce::Rectangle<float> engineLockBounds {596, 247, 42, 42}; // centred between the star and the selector
+const juce::Rectangle<float> motionTabBounds {180, 247, 330, 42};
+const juce::Rectangle<float> presetFilterBounds[] {{186,251,110,42},{296,251,75,42},{371,251,65,42}};
+const juce::Rectangle<float> presetSearchBounds {446, 251, 184, 42};
+const juce::Rectangle<float> folderChipBounds {640, 257, 290, 30};
+constexpr float presetListTop = 295.0f, presetRowHeight = 36.0f;
+constexpr float presetListBottom = presetListTop + 4.0f * presetRowHeight;
+// The row ends at the engine pill's right edge, mirroring the name's left glass inset.
+const juce::Rectangle<float> favoriteStarBounds {898, 202, 42, 42};
 const juce::Rectangle<float> lowLatencyBounds {300, 254, 180, 40};
 const juce::Rectangle<float> vowelSwitchBounds {300, 316, 180, 40};
 const juce::Rectangle<float> voiceSetBounds {300, 330, 300, 42};
@@ -54,8 +58,8 @@ const juce::Rectangle<float> mouthVoiceSetBounds {300, 396, 300, 40};
 const juce::Rectangle<float> latestButtonBounds {540, 398, 380, 56};
 const juce::Rectangle<float> originalVowelBounds {300, 406, 170, 40};
 const juce::Rectangle<float> saveFolderPickBounds {728, 357, 112, 40};
-const juce::Rectangle<float> lfoCells[] { {170, 416, 160, 55}, {330, 416, 190, 55}, {520, 416, 180, 55},
-                                          {700, 416, 130, 55}, {830, 416, 121, 55} };
+const juce::Rectangle<float> lfoCells[] { {170, 441, 160, 42}, {330, 441, 190, 42}, {520, 441, 180, 42},
+                                          {700, 441, 130, 42}, {830, 441, 121, 42} };
 const juce::Rectangle<float> yoiCells[] { {170, 416, 180, 55}, {350, 416, 140, 55}, {490, 416, 140, 55},
                                           {630, 416, 170, 55}, {800, 416, 151, 55} };
 const juce::Rectangle<float> envCells[] { {170, 416, 270, 55}, {440, 416, 260, 55}, {700, 416, 251, 55} };
@@ -89,12 +93,11 @@ juce::Rectangle<float> menuAnchor(const juce::String& menu) {
 
 /** The editor draws every control; this slider only handles the mouse. Knobs drag up, value
     strips drag up or right, and both are relative: a click never moves the value, and Shift
-    drags 5x finer (it can be pressed or released mid-drag). The vowel bar follows the mouse
+    drags 10x finer (it can be pressed or released mid-drag). The vowel bar follows the mouse
     along its drawn track instead. */
 class InvisibleSlider final : public juce::Slider {
 public:
     enum class Drag { knob, strip, track };
-    static constexpr double fineFactor = 5.0;
 
     void setDrag(Drag mode, int pixelsForFullRange, juce::Range<double> trackFraction = {0.0, 1.0}) {
         drag = mode;
@@ -110,20 +113,15 @@ public:
         if (contextClick) { onContextMenu(); return; }
         // Alt-click resets to the default (Slider's single-click modifier); no drag follows it.
         dragging = isEnabled() && !e.mods.isAltDown();
-        lastDrag = e.position;
-        dragProportion = valueToProportionOfLength(getValue());
         juce::Slider::mouseDown(e); // begins the host gesture
         if (dragging && drag == Drag::track) followTrack(e.position.x);
+        fineDrag.begin(axis(e.position),valueToProportionOfLength(getValue()));
     }
     void mouseDrag(const juce::MouseEvent& e) override {
         if (contextClick || !dragging) return;
-        if (drag == Drag::track) { followTrack(e.position.x); return; }
-        const auto moved = e.position - lastDrag;
-        lastDrag = e.position;
-        const double pixels = getMouseDragSensitivity() * (e.mods.isShiftDown() ? fineFactor : 1.0);
-        const double distance = drag == Drag::knob ? -moved.y : moved.x - moved.y;
-        dragProportion = juce::jlimit(0.0, 1.0, dragProportion + distance / pixels);
-        setValue(proportionOfLengthToValue(dragProportion), juce::sendNotificationSync);
+        const double pixels=drag==Drag::track?getWidth()*track.getLength():getMouseDragSensitivity();
+        const auto proportion=fineDrag.drag(axis(e.position),e.mods.isShiftDown(),pixels);
+        setValue(proportionOfLengthToValue(proportion),juce::sendNotificationSync);
     }
     void mouseUp(const juce::MouseEvent& e) override {
         if (!contextClick) juce::Slider::mouseUp(e);
@@ -139,8 +137,8 @@ private:
     }
     Drag drag = Drag::knob;
     juce::Range<double> track {0.0, 1.0};
-    juce::Point<float> lastDrag;
-    double dragProportion = 0.0;
+    double axis(juce::Point<float> p) const noexcept { return drag==Drag::track?p.x:drag==Drag::knob?-p.y:p.x-p.y; }
+    vfd::ui::FineDrag fineDrag;
     bool contextClick = false;
     bool dragging = false;
 };
@@ -167,7 +165,16 @@ private:
 
 class InvisibleAction final : public juce::TextButton {
 public:
+    InvisibleAction() { setWantsKeyboardFocus(false); onStateChange = [this] { if (auto* p = getParentComponent()) p->repaint(getBounds()); }; }
     void paintButton(juce::Graphics&, bool, bool) override {}
+    std::function<void()> onContextMenu;
+    void mouseDown(const juce::MouseEvent& e) override {
+        context=e.mods.isPopupMenu() && static_cast<bool>(onContextMenu);
+        if(context)onContextMenu();else juce::TextButton::mouseDown(e);
+    }
+    void mouseUp(const juce::MouseEvent& e) override {if(!context)juce::TextButton::mouseUp(e);context=false;}
+private:
+    bool context=false;
 };
 
 class ValueLabel final : public juce::Label {
@@ -212,34 +219,46 @@ private:
 };
 
 juce::Rectangle<float> knobLockBounds(const juce::String& id) {
-    if (id == "shift") return {451, 547, 40, 44};
-    if (id == "focus") return {711, 538, 34, 40};
-    if (id == "bite") return {898, 538, 34, 40};
-    if (id == "drive") return {711, 761, 34, 40};
-    if (id == "mix") return {898, 761, 34, 40};
+    if (id == "shift") return {451, 547, 42, 44};
+    if (id == "focus") return {711, 531, 42, 42};
+    if (id == "bite") return {898, 531, 42, 42};
+    if (id == "drive") return {711, 754, 42, 42};
+    if (id == "mix") return {898, 754, 42, 42};
     return {};
 }
 
 void drawPadlock(juce::Graphics& g, juce::Rectangle<float> bounds,
                  bool locked, juce::Colour colour, juce::Colour keyhole = mint) {
+    juce::ignoreUnused(keyhole);
+    const float artPerEditor = 1008.0f / 650.0f;
+    vfd::ui::drawPadlock(g, bounds.getCentre() - juce::Point<float>(5,5) * artPerEditor,
+                         locked, colour, artPerEditor);
+}
+
+// The common board painter uses BEFORE's outlined body, stroke and seats;
+// screen locks use the separate shared glyph above. Keep locked-only visibility
+// and the larger 17 November hit targets.
+void drawKnobPadlock(juce::Graphics& g, const juce::String& id, bool locked) {
+    if (!locked) return;
+    juce::Rectangle<float> bounds;
+    if (id == "shift") bounds = {451, 547, 40, 44};
+    else if (id == "focus") bounds = {711, 538, 34, 40};
+    else if (id == "bite") bounds = {898, 538, 34, 40};
+    else if (id == "drive") bounds = {711, 761, 34, 40};
+    else if (id == "mix") bounds = {898, 761, 34, 40};
+    else return;
     const auto box = bounds.withSizeKeepingCentre(20.0f, 17.0f).translated(0, 5.0f);
-    g.setColour(colour);
-    if (locked) g.fillRoundedRectangle(box, 3.0f);
-    else g.drawRoundedRectangle(box, 3.0f, 2.3f);
+    g.setColour(ink.withAlpha(0.65f));
+    g.drawRoundedRectangle(box, 3.0f, 2.3f);
     juce::Path shackle;
     const auto x = box.getX() + 4.0f;
     const auto y = box.getY();
     shackle.startNewSubPath(x, y + 1.0f);
     shackle.lineTo(x, y - 5.0f);
     shackle.cubicTo(x, y - 13.0f, x + 12.0f, y - 13.0f, x + 12.0f, y - 5.0f);
-    if (locked) shackle.lineTo(x + 12.0f, y + 1.0f);
+    shackle.lineTo(x + 12.0f, y + 1.0f);
     g.strokePath(shackle, juce::PathStrokeType(2.5f,
                    juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    if (locked) {
-        g.setColour(keyhole);
-        g.fillEllipse(box.getCentreX() - 1.8f, box.getY() + 5.0f, 3.6f, 3.6f);
-        g.fillRect(box.getCentreX() - 0.8f, box.getY() + 7.0f, 1.6f, 4.0f);
-    }
 }
 
 juce::String vowelLabel(float position) {
@@ -385,11 +404,8 @@ juce::Point<int> ShiftyEditor::sizeFor(double scale) {
 
 std::vector<double> ShiftyEditor::sizesFitting(juce::Rectangle<int> userArea) {
     std::vector<double> result;
-    for (const double scale : sizeChoices) {
-        const auto size = sizeFor(scale);
-        if (userArea.isEmpty() || (size.x <= userArea.getWidth() && size.y + 60 <= userArea.getHeight()))
-            result.push_back(scale);
-    }
+    for (const double scale : sizeChoices)
+        if(userArea.isEmpty() || vfd::ui::sizeFits(sizeFor(1.0),static_cast<float>(scale),userArea))result.push_back(scale);
     return result;
 }
 
@@ -481,6 +497,9 @@ ShiftyEditor::ShiftyEditor(ShiftyProcessor& p)
       displayTypeface(juce::Typeface::createSystemTypefaceFor(
           BinaryData::ChakraPetchBoldItalic_ttf, BinaryData::ChakraPetchBoldItalic_ttfSize)) {
     setOpaque(true);
+    menuLook = std::make_shared<vfd::ui::MenuLookAndFeel>(juce::Colour(0xff09281d), lime, normalTypeface);
+    setLookAndFeel(menuLook.get());
+    tooltips = std::make_unique<vfd::ui::Tooltips>(*menuLook);
     // The editor itself takes the keyboard (for the preset arrows) when clicked; no control does (hostKeys).
     live = plugin.display();
 
@@ -496,8 +515,8 @@ ShiftyEditor::ShiftyEditor(ShiftyProcessor& p)
     control("output")->label->shadowed = true;
     control("output")->label->setDragThrough(true);
     // MOTION page, LFO strip
-    addControl("motionDepth", {525, 418, 170, 52}, {592, 421, 103, 48}, false, false);
-    addControl("motionFreeHz", {335, 418, 180, 52}, {398, 421, 117, 48}, false, false);
+    addControl("motionDepth", {525, 441, 170, 42}, {592, 441, 103, 42}, false, false);
+    addControl("motionFreeHz", {335, 441, 180, 42}, {398, 441, 117, 42}, false, false);
     // MOTION page, ENV and YOI strips
     addControl("envAmount", {175, 418, 260, 52}, {300, 421, 130, 48}, false, false, false);
     addControl("envAttack", {445, 418, 250, 52}, {560, 421, 130, 48}, false, false, false);
@@ -507,8 +526,8 @@ ShiftyEditor::ShiftyEditor(ShiftyProcessor& p)
     addControl("yoiShift", {802, 418, 147, 52}, {866, 421, 83, 48}, false, false, false);
     // VOICE page
     addControl("vowelMorph", {300, 248, 300, 50}, {180, 280, 110, 26}, false, false, false);
-    addControl("character", {682, 280, 76, 76}, {670, 384, 100, 26}, true, false, false);
-    addControl("talk", {832, 280, 76, 76}, {820, 384, 100, 26}, true, false, false);
+    addControl("character", {682, 310, 76, 76}, {670, 414, 100, 26}, true, false, false);
+    addControl("talk", {832, 310, 76, 76}, {820, 414, 100, 26}, true, false, false);
     control("vowelMorph")->label->setJustificationType(juce::Justification::centredLeft);
     // SMASH: its amount in the strip (every page), its detail on the DRIVE page.
     addControl("smash", juce::Rectangle<float>(2.0f * stripSmashRadius + 12.0f, 2.0f * stripSmashRadius + 12.0f).withCentre(stripSmashCentre),
@@ -526,32 +545,39 @@ ShiftyEditor::ShiftyEditor(ShiftyProcessor& p)
     addSwitch("vowel", vowelSwitchBounds);
 
     auto addAction = [this](std::unique_ptr<juce::Button>& button, const char* name,
-                           const char* tooltip, std::function<void()> action) {
+                           const juce::String& tooltip, std::function<void()> action) {
         button = std::make_unique<InvisibleAction>();
         button->setName(name);
         button->setButtonText(name);
         button->setTooltip(tooltip);
         button->setMouseCursor(juce::MouseCursor::PointingHandCursor);
-        button->onClick = std::move(action);
+        button->setWantsKeyboardFocus(false);
+        button->onClick = [this, action = std::move(action)] { idlePolicy.userInput(vfd::ui::monotonicMs()); action(); };
         addAndMakeVisible(*button);
     };
-    addAction(randomButton, "Randomize", "Create a new variation using every unlocked control, the engine included. Undo restores the previous sound.",
-              [this] { plugin.randomizeParameters(); updateValueLabels(); updatePage(); repaint(); });
+    addAction(randomButton, "Randomize", vfd::ui::words::generate,
+              [this] {
+                  if (savingPreset) return;
+                  auto ids = ShiftyProcessor::randomizableParameterIds(); ids.add(ShiftyProcessor::engineLockId);
+                  const bool all = std::all_of(ids.begin(), ids.end(), [this](const auto& id) { return plugin.isParameterLocked(id); });
+                  if (all) { toast = vfd::ui::allLockedMessage; toastUntil = vfd::ui::monotonicMs() + 2500; }
+                  else { plugin.randomizeParameters(); toast.clear(); }
+                  idlePolicy.userInput(vfd::ui::monotonicMs()); updateValueLabels(); updatePage(); repaint(); });
     addAction(locksButton, "Locks", "Choose which parameters keep their values through RANDOM and preset changes. Locks do not stop your own changes.",
               [this] { showLocksMenu(); });
     addAction(undoButton, "Undo", "Undo the last change, preset, engine change or random variation", [this] {
-        plugin.undo(); updateValueLabels(); updatePage(); repaint();
+        if(savingPreset)return; plugin.undo(); updateValueLabels(); updatePage(); repaint();
     });
     addAction(redoButton, "Redo", "Redo the last undone change", [this] {
-        plugin.redo(); updateValueLabels(); updatePage(); repaint();
+        if(savingPreset)return; plugin.redo(); updateValueLabels(); updatePage(); repaint();
     });
     addAction(latestButton, "Use latest sound",
               "Switch this sound from the original 0.4 engine to the current CLASSIC engine. Undo returns to the original.",
               [this] { plugin.useLatestSound(); updatePage(); repaint(); });
     addAction(randomPresetButton, "Random preset",
-              "Load a random preset from the list as it is filtered now (tab, folder and search). Undo returns to the previous sound.",
+              vfd::ui::words::shuffle,
               [this] { loadRandomPreset(); });
-    // The star beside the preset name on SOUND. Only a saved or factory preset can be a favourite.
+    // The star beside the preset name on every page. Only a saved or factory preset can be a favourite.
     addAction(favoriteButton, "Favorite", "", [this] {
         if (!loadedIsSaved) return;
         toggleFavorite(plugin.currentPresetFolder(), plugin.currentPresetName());
@@ -559,8 +585,24 @@ ShiftyEditor::ShiftyEditor(ShiftyProcessor& p)
         repaint();
     });
 
+    addAction(presetNameButton, "Preset menu", "Choose a saved preset", [this] { showPresetMenu(); });
+    addAction(presetDropdownButton, "Preset dropdown", "Choose a saved preset", [this] { showPresetMenu(); });
+    addAction(previousPresetButton, "Previous preset", "Previous saved preset", [this] { stepPreset(-1); });
+    addAction(nextPresetButton, "Next preset", "Next saved preset", [this] { stepPreset(1); });
+    addAction(savePresetButton, "Save preset", "Save this sound as a USER preset", [this] { beginPresetSave(); });
+    addAction(cancelSaveButton, "Cancel save", "Cancel naming", [this] { savingPreset = false; saveFlow.cancel(); updatePage(); repaint(); });
+    for (auto* b : { presetNameButton.get(), presetDropdownButton.get(), locksButton.get() }) {
+        vfd::ui::openMenuOnPress(*b);
+        auto action = b->onClick;
+        b->onClick = [keepLook = menuLook, safe = juce::Component::SafePointer<ShiftyEditor>(this), action] {
+            juce::MessageManager::callAsync([safe, action] { if (safe) action(); });
+        };
+    }
+    addPaintedKeys();
+
     for (auto& c : controls) {
-        c.slider->onValueChange = [this] { updateValueLabels(); repaint(); };
+        c.slider->onValueChange = [this] { idlePolicy.userInput(vfd::ui::monotonicMs());
+            live.morph=valueOf("vowelMorph");live.shift=valueOf("shift");updateValueLabels();repaint(); };
         c.label->onTextChange = [this, id = c.id, slider = c.slider.get(), label = c.label.get()] {
             const auto value = parseTypedValue(id, label->getText());
             if (value.has_value()) {
@@ -586,8 +628,8 @@ ShiftyEditor::ShiftyEditor(ShiftyProcessor& p)
     presetSearch.setColour(juce::TextEditor::textColourId, screenText);
     presetSearch.setColour(juce::TextEditor::outlineColourId, screenLine);
     presetSearch.setColour(juce::TextEditor::focusedOutlineColourId, lime);
-    presetSearch.onTextChange = [this] { refreshPresetList(); repaint(); };
-    // Return and Escape end the search and give the keyboard back: the arrows then browse what it found.
+    presetSearch.onTextChange = [this] { refreshPresetList(); updatePage(); repaint(); };
+    // Return and Escape end the search and give the keyboard back: the arrows then browse the whole bank.
     // Return no longer loads a row; double-click one, or use the arrows.
     presetSearch.onReturnKey = [this] { if (isShowing()) grabKeyboardFocus(); };
     presetSearch.onEscapeKey = [this] { if (isShowing()) grabKeyboardFocus(); };
@@ -619,6 +661,41 @@ ShiftyEditor::ShiftyEditor(ShiftyProcessor& p)
     favorites.removeEmptyStrings();
 
     infoButton = std::make_unique<vfd::InfoButton>(vfd::themeFor("SHIFTY"), normalTypeface);
+    infoButton->paintKey = [theme = vfd::themeFor("SHIFTY"), face = normalTypeface]
+        (juce::Graphics& g, juce::Rectangle<float> bounds, bool over, bool down) {
+        // BEFORE's molded key; restore the graphics state before the shared button paints its update light.
+        juce::Graphics::ScopedSaveState state(g);
+        const auto scale = juce::jmin(bounds.getWidth() / 96.0f, bounds.getHeight() / 38.0f);
+        g.addTransform(juce::AffineTransform::scale(scale).translated(
+            bounds.getX() + (bounds.getWidth() - 96.0f * scale) * 0.5f,
+            bounds.getY() + (bounds.getHeight() - 38.0f * scale) * 0.5f));
+        const juce::Rectangle<float> socket(1, 1, 94, 36);
+        g.setColour(juce::Colours::black.withAlpha(0.44f));
+        g.fillRoundedRectangle(socket.translated(0, 1), 11);
+        g.setGradientFill(juce::ColourGradient(theme.socket.darker(0.5f), 0, 1,
+                                              theme.socket.brighter(0.32f), 0, 37, false));
+        g.fillRoundedRectangle(socket, 10);
+        g.setColour(theme.accent.withAlpha(0.25f));
+        g.drawRoundedRectangle(socket.reduced(0.5f), 10, 0.8f);
+        g.setColour(juce::Colours::black.withAlpha(0.73f));
+        g.fillRoundedRectangle({ 5, 4, 86, 29 }, 8);
+        const auto cap = juce::Rectangle<float>(7, down ? 7.0f : 5.0f, 82, 26);
+        if (!down) {
+            g.setColour(theme.keyBottom.darker(0.7f));
+            g.fillRoundedRectangle(cap.translated(0, 3), 7);
+        }
+        const auto top = over ? theme.keyTop.brighter(0.12f) : theme.keyTop;
+        g.setGradientFill(juce::ColourGradient(top, 0, cap.getY(), theme.keyBottom,
+                                              0, cap.getBottom(), false));
+        g.fillRoundedRectangle(cap, 7);
+        g.setColour(juce::Colours::white.withAlpha(down ? 0.30f : 0.75f));
+        g.drawRoundedRectangle(cap.reduced(0.65f), 6.2f, 0.8f);
+        g.setColour(theme.accent.withAlpha(0.24f));
+        g.drawHorizontalLine(static_cast<int>(cap.getBottom() - 2), 15, 81);
+        g.setFont(vfd::font(face, 12.5f).withExtraKerningFactor(0.16f));
+        g.setColour(theme.keyInk);
+        g.drawText("INFO", cap.translated(0, -0.3f), juce::Justification::centred, false);
+    };
     infoOverlay = std::make_unique<vfd::InfoOverlay>("SHIFTY", vfd::themeFor("SHIFTY"),
         BinaryData::VfdLogo_svg, static_cast<size_t>(BinaryData::VfdLogo_svgSize), normalTypeface);
     infoButton->onClick = [this] { infoOverlay->open(infoButton.get()); };
@@ -638,19 +715,18 @@ ShiftyEditor::ShiftyEditor(ShiftyProcessor& p)
     if (const auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
         userArea = display->userBounds.toNearestInt();
     double scale = juce::jlimit(0.75, sizeChoices.back(), plugin.editorScale());
-    const auto wanted = sizeFor(scale);
-    if (!userArea.isEmpty() && (wanted.x > userArea.getWidth() || wanted.y + 60 > userArea.getHeight())) {
+    if (!userArea.isEmpty() && !vfd::ui::sizeFits(sizeFor(1.0),static_cast<float>(scale),userArea)) {
         const auto fitting = sizesFitting(userArea);
-        scale = fitting.empty() ? sizeChoices.front() : fitting.back();
+        if(!fitting.empty())scale=fitting.back();
     }
     const auto size = sizeFor(scale);
     setSize(size.x, size.y);
     sizeReady = true;
-    startTimerHz(30);
+    startTimer(33);
     hostKeys.apply();
 }
 
-ShiftyEditor::~ShiftyEditor() { stopTimer(); }
+ShiftyEditor::~ShiftyEditor() { stopTimer(); tooltips.reset(); setLookAndFeel(nullptr); }
 
 void ShiftyEditor::addControl(const char* id, juce::Rectangle<float> hit,
                               juce::Rectangle<float> value, bool rotary, bool darkText, bool lockable) {
@@ -672,7 +748,7 @@ void ShiftyEditor::addControl(const char* id, juce::Rectangle<float> hit,
         c.slider->setDrag(InvisibleSlider::Drag::strip, bipolar ? 400 : 250);
     }
     c.slider->setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
-    c.slider->setScrollWheelEnabled(false);
+    vfd::ui::configureSlider(*c.slider);
     c.slider->setPopupMenuEnabled(false);
     juce::String description = displayNameFor(c.id);
     if (c.id == "shift") description = "Shift: move the formants lower (bigger, darker) or higher (smaller, brighter) while keeping the notes";
@@ -711,6 +787,8 @@ void ShiftyEditor::addControl(const char* id, juce::Rectangle<float> hit,
 
     c.label = std::make_unique<ValueLabel>(*c.slider, !rotary);
     c.label->setJustificationType(juce::Justification::centred);
+    c.label->setMinimumHorizontalScale(1.0f);
+    c.label->setBorderSize(juce::BorderSize<int>(0));
     c.label->setColour(juce::Label::textColourId, darkText ? ink : screenText);
     c.label->setColour(juce::Label::backgroundColourId, juce::Colours::transparentBlack);
     c.label->setColour(juce::Label::outlineColourId, juce::Colours::transparentBlack);
@@ -737,6 +815,8 @@ void ShiftyEditor::addSwitch(const char* id, juce::Rectangle<float> hit) {
     s.id = id;
     s.hit = hit;
     s.button = std::make_unique<InvisibleToggle>();
+    s.button->setWantsKeyboardFocus(false);
+    s.button->onStateChange = [this] { repaint(); };
     if (auto* parameter = plugin.parameters().getParameter(id))
         s.button->setName(parameter->getName(80));
     s.button->onContextMenu = [this, parameterId = s.id, button = s.button.get()] {
@@ -803,7 +883,7 @@ void ShiftyEditor::selectPresetFilterForTesting(int filter, const juce::String& 
     presetFilter = static_cast<PresetFilter>(juce::jlimit(0, 2, filter));
     presetFolderFilter = folder;
     refreshPresetList();
-    repaint();
+    updatePage();repaint();
 }
 
 int ShiftyEditor::presetCountForTesting() const noexcept { return static_cast<int>(presetItems.size()); }
@@ -814,6 +894,7 @@ juce::Slider* ShiftyEditor::sliderForTesting(const juce::String& id) noexcept {
 }
 
 void ShiftyEditor::updatePage() {
+    idlePolicy.userInput(vfd::ui::monotonicMs());
     const auto engine = plugin.engineMode();
     const bool original = engine == EngineMode::original;
     const bool onMotion = page == Page::motion;
@@ -844,10 +925,18 @@ void ShiftyEditor::updatePage() {
         vowel->button->setVisible(onVoice && (engine == EngineMode::classic || original));
     }
     latestButton->setVisible(onVoice && original);
-    favoriteButton->setVisible(page == Page::sound);
+    favoriteButton->setVisible(!savingPreset);
+    for (auto* b : { presetNameButton.get(), presetDropdownButton.get(), randomPresetButton.get(),
+                     previousPresetButton.get(), nextPresetButton.get() }) b->setVisible(!savingPreset);
+    savePresetButton->setVisible(true);
+    cancelSaveButton->setVisible(savingPreset);
+    for (auto& key : paintedKeys) key.button->setVisible(!savingPreset && key.visible());
+    randomButton->setEnabled(!savingPreset);
+    for (auto& c : controls) { c.slider->setEnabled(!savingPreset); c.label->setEnabled(!savingPreset); }
+    for (auto& sw : switches) sw.button->setEnabled(!savingPreset);
     updateFavoriteButton();
     presetSearch.setVisible(onPresets && !savingPreset);
-    randomPresetButton->setVisible(onPresets && !savingPreset);
+
     presetNameEditor.setVisible(onPresets && savingPreset);
     presetFolderEditor.setVisible(onPresets && savingPreset);
     resized();
@@ -856,10 +945,9 @@ void ShiftyEditor::updatePage() {
 juce::Rectangle<int> ShiftyEditor::scaled(juce::Rectangle<float> r) const {
     const float sx = static_cast<float>(getWidth()) / shellWidth;
     const float sy = static_cast<float>(getHeight()) / editorHeight;
-    return juce::Rectangle<int>(juce::roundToInt((r.getX() - shellX) * sx),
-                                juce::roundToInt((r.getY() - shellY) * sy),
-                                juce::roundToInt(r.getWidth() * sx),
-                                juce::roundToInt(r.getHeight() * sy));
+    const int left=juce::roundToInt((r.getX()-shellX)*sx), top=juce::roundToInt((r.getY()-shellY)*sy);
+    return {left,top,juce::roundToInt((r.getRight()-shellX)*sx)-left,
+                     juce::roundToInt((r.getBottom()-shellY)*sy)-top};
 }
 
 juce::Point<float> ShiftyEditor::designPoint(juce::Point<float> p) const {
@@ -918,35 +1006,49 @@ void ShiftyEditor::resized() {
         if (c.id.startsWith("motion") || c.id.startsWith("env") || c.id.startsWith("yoi")) fontSize = 22.0f;
         if (c.id == "vowelMorph" || c.id == "character" || c.id == "talk" || c.id == "smashTime" || c.id == "smashBalance") fontSize = 20.0f;
         if (c.id == "smash") fontSize = 23.0f;
-        c.label->setFont(juce::Font(juce::FontOptions(normalTypeface)
-                                         .withHeight(fontSize * scale)));
+        c.label->setFont(juce::Font(juce::FontOptions(normalTypeface).withHeight(fontSize * scale)));
         if (c.lockButton) c.lockButton->setBounds(scaled(knobLockBounds(c.id)));
     }
-    for (auto& s : switches) s.button->setBounds(scaled(s.hit));
+    for (auto& s : switches) s.button->setBounds(scaled(s.hit.withSizeKeepingCentre(juce::jmax(42.0f,s.hit.getWidth()),juce::jmax(42.0f,s.hit.getHeight()))));
     randomButton->setBounds(scaled(randomBounds));
     locksButton->setBounds(scaled(locksBounds));
-    undoButton->setBounds(scaled(undoBounds));
-    redoButton->setBounds(scaled(redoBounds));
+    undoButton->setBounds(scaled(undoBounds.withHeight(42)));
+    redoButton->setBounds(scaled(redoBounds.withHeight(42)));
     latestButton->setBounds(scaled(latestButtonBounds));
-    randomPresetButton->setBounds(scaled(randomPresetBounds));
-    favoriteButton->setBounds(scaled(favoriteStarBounds));
-    presetSearch.setBounds(scaled({645, 253, 275, 40}));
+    const auto row = presetRowBounds();
+    presetNameButton->setBounds(row.name); presetDropdownButton->setBounds(row.dropdown);
+    randomPresetButton->setBounds(row.shuffle); previousPresetButton->setBounds(row.previous);
+    nextPresetButton->setBounds(row.next); savePresetButton->setBounds(row.save);
+    cancelSaveButton->setBounds(scaled({752, 451, 150, 42}));
+    for (auto& key : paintedKeys) {
+        // Library row targets follow the re-spaced rows without overlapping their neighbours.
+        const float minHeight = key.button->getName().startsWith("Row favourite ") ? presetRowHeight : 42.0f;
+        key.button->setBounds(scaled(key.art.withSizeKeepingCentre(
+            juce::jmax(42.0f, key.art.getWidth()), juce::jmax(minHeight, key.art.getHeight()))));
+    }
+    favoriteButton->setBounds(favoriteBounds());
+    presetSearch.setBounds(scaled(presetSearchBounds));
     presetSearch.setFont(juce::Font(juce::FontOptions(normalTypeface).withHeight(22.0f * scale)));
     presetNameEditor.setBounds(scaled({300, 305, 540, 44}));
     presetNameEditor.setFont(juce::Font(juce::FontOptions(normalTypeface).withHeight(26.0f * scale)));
     presetFolderEditor.setBounds(scaled({300, 357, 420, 40}));
     presetFolderEditor.setFont(juce::Font(juce::FontOptions(normalTypeface).withHeight(22.0f * scale)));
     if (infoButton) infoButton->setBounds(scaled({486, 1265, 152, 60}));
-    if (infoOverlay) infoOverlay->setBounds(getLocalBounds());
-    if (sizeReady) plugin.setEditorScale(static_cast<double>(getWidth()) / baseWidth);
+    if (infoOverlay) infoOverlay->setEditorBounds(getLocalBounds(), sizeFor(1.0));
+    const bool geometryChanged=previousEditorSize!=juce::Point<int>(getWidth(),getHeight());
+    previousEditorSize={getWidth(),getHeight()};
+    if (sizeReady && geometryChanged) plugin.setEditorScale(static_cast<double>(getWidth()) / baseWidth);
 }
 
 void ShiftyEditor::drawText(juce::Graphics& g, const juce::String& str,
                             juce::Rectangle<float> bounds, float size, juce::Colour colour,
                             juce::Justification alignment) const {
-    g.setFont(juce::Font(juce::FontOptions(normalTypeface).withHeight(size)));
+    // These coordinates are shell-art units; 15.51 units is 10 px in the 650 px editor.
+    // Preserve the requested ink, especially dark text painted on the lime segment caps.
+    g.setFont(juce::Font(juce::FontOptions(normalTypeface).withHeight(
+        juce::jmax(size, 10.0f * shellWidth / baseWidth))));
     g.setColour(colour);
-    g.drawFittedText(str, bounds.toNearestInt(), alignment, 1);
+    g.drawText(str, bounds, alignment, true);
 }
 
 void ShiftyEditor::drawSegments(juce::Graphics& g, juce::Rectangle<float> area, const juce::StringArray& labels,
@@ -1007,12 +1109,13 @@ void ShiftyEditor::drawCell(juce::Graphics& g, juce::Rectangle<float> area, cons
 void ShiftyEditor::drawEngineNote(juce::Graphics& g, const juce::String& text) const {
     g.setFont(juce::Font(juce::FontOptions(normalTypeface).withHeight(20.0f)));
     g.setColour(muted);
-    g.drawFittedText(text, juce::Rectangle<int>(186, 262, 750, 120), juce::Justification::centred, 4);
+    g.drawMultiLineText(text,186,320,750,juce::Justification::centred,0);
 }
 
 void ShiftyEditor::paint(juce::Graphics& g) {
     paintShell(g);
     paintGlow(g);
+    drawPresetRow(g);
 
     juce::Graphics::ScopedSaveState state(g);
     const float sx = static_cast<float>(getWidth()) / shellWidth;
@@ -1027,6 +1130,12 @@ void ShiftyEditor::paint(juce::Graphics& g) {
     else drawPresetsScreen(g);
     drawControlPanel(g);
     drawUtilityPanel(g);
+    for (const auto& key : paintedKeys)
+        if (key.button->isVisible()) vfd::ui::paintHeld(g, key.art, key.button->isDown());
+    for (const auto& c : controls)
+        if (c.lockButton) vfd::ui::paintHeld(g, knobLockBounds(c.id), c.lockButton->isDown());
+    for (const auto& sw : switches)
+        if (sw.button->isVisible()) vfd::ui::paintHeld(g, sw.hit, sw.button->isDown());
 }
 
 void ShiftyEditor::drawHeader(juce::Graphics& g) {
@@ -1051,16 +1160,7 @@ void ShiftyEditor::drawHeader(juce::Graphics& g) {
 }
 
 void ShiftyEditor::drawSoundScreen(juce::Graphics& g) {
-    const auto name = plugin.currentPresetName();
     const auto engine = plugin.engineMode();
-    g.setFont(juce::Font(juce::FontOptions(displayTypeface).withHeight(32.0f)));
-    g.setColour(screenText);
-    g.drawFittedText(name, juce::Rectangle<int>(184, 202, 272, 42), juce::Justification::centredLeft, 1);
-    // An unsaved sound (a RANDOM variation) can't be a favourite: its star is dimmed.
-    drawFavoriteStar(g, {482.0f, 223.0f}, 18.0f,
-                     loadedIsSaved && isFavorite(plugin.currentPresetFolder(), plugin.currentPresetName()),
-                     loadedIsSaved ? screenText : screenText.withAlpha(0.3f));
-
     if (engine == EngineMode::original) {
         // The ORIGINAL SOUND badge, with its upgrade key.
         const auto badge = engineSelectorBounds;
@@ -1068,12 +1168,7 @@ void ShiftyEditor::drawSoundScreen(juce::Graphics& g) {
         g.fillRoundedRectangle(badge, 20.0f);
         g.setColour(lime);
         g.drawRoundedRectangle(badge, 20.0f, 1.6f);
-        drawText(g, "ORIGINAL SOUND", badge.withWidth(214.0f), 19.0f, lime);
-        const juce::Rectangle<float> key {badge.getX() + 220.0f, badge.getY() + 4.0f, badge.getWidth() - 224.0f, badge.getHeight() - 8.0f};
-        g.setGradientFill(juce::ColourGradient(mint.brighter(0.1f), key.getX(), key.getY(), mint.darker(0.12f),
-                                               key.getX(), key.getBottom(), false));
-        g.fillRoundedRectangle(key, 16.0f);
-        drawText(g, "USE LATEST", key, 17.0f, ink);
+        drawText(g, juce::String::fromUTF8("ORIGINAL · UPGRADE"), badge, 18.0f, lime);
     } else {
         drawSegments(g, engineSelectorBounds, {"TALK", "MOUTH", "CLASSIC"},
                      engine == EngineMode::talk ? 0 : engine == EngineMode::mouth ? 1 : 2, 19.0f);
@@ -1081,7 +1176,9 @@ void ShiftyEditor::drawSoundScreen(juce::Graphics& g) {
     if (plugin.isParameterLocked(ShiftyProcessor::engineLockId))
         drawPadlock(g, engineLockBounds, true, screenText, juce::Colour(0xff073828));
 
-    const juce::Rectangle<float> graph {230.0f, 257.0f, 700.0f, 184.0f};
+    // The all-page preset row puts the engine pill below BEFORE's header.
+    // Retain the status row and restore the original 11-unit pill/plot gap.
+    const juce::Rectangle<float> graph {230.0f, 300.0f, 700.0f, 141.0f};
     g.setColour(juce::Colour(0xff236944).withAlpha(0.48f));
     for (int i = 0; i <= 16; ++i) {
         const float x = graph.getX() + graph.getWidth() * i / 16.0f;
@@ -1157,8 +1254,7 @@ void ShiftyEditor::drawSoundScreen(juce::Graphics& g) {
         status = "TALK  " + vowelLabel(live.morph) + "  " + juce::String(live.shift, 1) + " ST";
     } else if (engine == EngineMode::mouth) {
         status = live.pitch > 0.0f
-            ? "MOUTH  " + juce::String(live.pitch, 1) + " HZ  LOCK " + juce::String(juce::roundToInt(live.confidence * 100.0f)) + "%  "
-                + juce::String(live.shift, 1) + " ST"
+            ? juce::String(textPitch, 1) + " HZ  CONFIDENCE " + juce::String(juce::roundToInt(textConfidence * 100.0f)) + "%"
             : "MOUTH  NO PITCH  " + juce::String(live.shift, 1) + " ST";
     } else {
         if (live.envelopeValid) {
@@ -1181,19 +1277,23 @@ void ShiftyEditor::drawSoundScreen(juce::Graphics& g) {
         status = juce::String(engine == EngineMode::original ? "ORIGINAL 0.4" : "CLASSIC") + "  ENVELOPE  "
                + juce::String(live.shift, 1) + " ST";
     }
-    if (engine != EngineMode::original)
+    if (engine != EngineMode::original && engine != EngineMode::mouth)
         status << "  " << driveModelNames[juce::jlimit(0, shifty::driveModelCount - 1, juce::roundToInt(valueOf("driveModel")))];
     drawSpectrum(inputSpectrum, muted, 2.0f);
     drawSpectrum(outputSpectrum, neon, 2.6f);
     g.setColour(screenText.withAlpha(0.85f));
     g.drawLine(graph.getX(), graph.getBottom(), graph.getRight(), graph.getBottom(), 1.8f);
-    drawText(g, status, {graph.getRight() - 420.0f, graph.getY() + 4.0f, 414.0f, 22.0f}, 16.0f,
+    drawText(g, status, {230, 250, 360, 30}, 16.0f,
              screenText.withAlpha(0.9f), juce::Justification::centredRight);
-    drawText(g, "0", {175, 246, 43, 28}, 22.0f, screenText);
-    drawText(g, "-24", {166, 300, 57, 28}, 22.0f, screenText);
-    drawText(g, "-48", {166, 351, 57, 28}, 22.0f, screenText);
-    drawText(g, "-72", {166, 404, 57, 28}, 22.0f, screenText);
-    drawText(g, "dB", {170, 431, 53, 27}, 21.0f, screenText);
+    // Use the curve's dB mapping for equal 24 dB steps, with BEFORE's 22-point
+    // face and three-unit optical centre offset. The unit clears the last tick.
+    for (int i = 0; i < 4; ++i) {
+        const float db = -24.0f * i;
+        drawText(g, juce::String(-24 * i),
+                 {i == 0 ? 175.0f : 166.0f, yForDb(db) - 11.0f, i == 0 ? 43.0f : 57.0f, 28.0f},
+                 22.0f, screenText);
+    }
+    drawText(g, "dB", {170, 458, 53, 27}, 21.0f, screenText);
     drawText(g, "100", {xForHz(100.0f) - 38.0f, 449, 77, 30}, 21.0f, screenText);
     drawText(g, "1k", {xForHz(1000.0f) - 38.0f, 449, 77, 30}, 21.0f, screenText);
     drawText(g, "10k", {xForHz(10000.0f) - 38.0f, 449, 77, 30}, 21.0f, screenText);
@@ -1236,11 +1336,9 @@ void ShiftyEditor::drawScreenKnob(juce::Graphics& g, const char* id, const char*
 void ShiftyEditor::drawVoiceScreen(juce::Graphics& g) {
     const auto engine = plugin.engineMode();
     const bool lowLatency = plugin.classicLowLatency();
-    g.setFont(juce::Font(juce::FontOptions(displayTypeface).withHeight(32.0f)));
-    g.setColour(screenText);
-    g.drawFittedText("VOICE", juce::Rectangle<int>(184, 202, 200, 42), juce::Justification::centredLeft, 1);
-    drawText(g, juce::String(engineName(engine)) + "   " + latencyText(engine, lowLatency, plugin.getSampleRate()),
-             {500, 204, 440, 38}, 19.0f, lime, juce::Justification::centredRight);
+    if (engine != EngineMode::original)
+        drawText(g, juce::String(engineName(engine)) + "   " + latencyText(engine, lowLatency, plugin.getSampleRate()),
+                 {650, 247, 290, 30}, 19.0f, lime, juce::Justification::centredRight);
 
     const auto drawToggle = [&](juce::Rectangle<float> track, bool on) {
         g.setColour(on ? juce::Colour(0xff215d32) : juce::Colour(0xff123f31));
@@ -1256,9 +1354,7 @@ void ShiftyEditor::drawVoiceScreen(juce::Graphics& g) {
         drawText(g, "ORIGINAL SOUND PRESERVED", {186, 258, 750, 34}, 26.0f, lime);
         g.setFont(juce::Font(juce::FontOptions(normalTypeface).withHeight(19.0f)));
         g.setColour(screenText);
-        g.drawFittedText("This sound was made with SHIFTY 0.4 and plays exactly as it did, latency included. "
-                         "CHARACTER, TALK, ENV, YOI and the vowel morph need the latest engine. UNDO switches back.",
-                         juce::Rectangle<int>(196, 300, 730, 70), juce::Justification::centred, 3);
+        g.drawMultiLineText("Original sound and latency preserved. VOICE upgrades the engine; UNDO restores it.",196,322,730,juce::Justification::centred);
         drawText(g, "VOWEL COLOR", {184, originalVowelBounds.getY(), 116, originalVowelBounds.getHeight()}, 18.0f,
                  screenText, juce::Justification::centredLeft);
         drawToggle(originalVowelBounds, isOn("vowel"));
@@ -1290,20 +1386,18 @@ void ShiftyEditor::drawVoiceScreen(juce::Graphics& g) {
         if (talk) {
             g.setFont(juce::Font(juce::FontOptions(normalTypeface).withHeight(17.0f)));
             g.setColour(muted);
-            g.drawFittedText("SHIFT scales the vowel. FOCUS sets its width, BITE its resonance.",
-                             juce::Rectangle<int>(186, 394, 420, 56), juce::Justification::centredLeft, 2);
+            g.drawMultiLineText("SHIFT resizes the vowel. FOCUS sets width, BITE resonance.",186,412,420);
         } else {
             drawText(g, "PITCH", {184, 250, 110, 30}, 21.0f, screenText, juce::Justification::centredLeft);
             g.setFont(juce::Font(juce::FontOptions(displayTypeface).withHeight(36.0f)));
             g.setColour(live.pitch > 0.0f ? lime : muted);
-            g.drawFittedText(live.pitch > 0.0f ? juce::String(live.pitch, 1) + " Hz" : juce::String("--"),
-                             juce::Rectangle<int>(300, 244, 170, 44), juce::Justification::centredLeft, 1);
-            drawText(g, "LOCK " + juce::String(juce::roundToInt(live.confidence * 100.0f)) + "%",
-                     {470, 252, 130, 30}, 19.0f, muted, juce::Justification::centredRight);
+            g.drawText(textPitch > 0.0f ? juce::String(textPitch, 1) + " Hz" : juce::String("--"),
+                             juce::Rectangle<int>(300, 244, 210, 44), juce::Justification::centredLeft, false);
+            drawText(g, "CONFIDENCE " + juce::String(juce::roundToInt(textConfidence * 100.0f)) + "%",
+                     {184, 288, 416, 26}, 19.0f, muted, juce::Justification::centredRight);
             g.setFont(juce::Font(juce::FontOptions(normalTypeface).withHeight(17.0f)));
             g.setColour(muted);
-            g.drawFittedText("CHARACTER adds this mouth shape; SHIFT resizes it.",
-                             juce::Rectangle<int>(186, 448, 420, 30), juce::Justification::centredLeft, 1);
+            g.drawMultiLineText("CHARACTER adds shape. SHIFT resizes it.",186,461,420);
         }
     } else {
         // CLASSIC
@@ -1317,12 +1411,10 @@ void ShiftyEditor::drawVoiceScreen(juce::Graphics& g) {
         drawToggle(vowelSwitchBounds, isOn("vowel"));
         g.setFont(juce::Font(juce::FontOptions(normalTypeface).withHeight(17.0f)));
         g.setColour(muted);
-        g.drawFittedText("CLASSIC moves the source's own envelope. Plain saws have little to move: "
-                         "use DRIVE, VOWEL COLOR, or TALK.",
-                         juce::Rectangle<int>(186, 376, 420, 80), juce::Justification::centredLeft, 3);
+        g.drawMultiLineText("CLASSIC reshapes the source. For plain saws, try DRIVE or TALK.",186,399,420);
     }
-    drawScreenKnob(g, "character", "CHARACTER", {720.0f, 318.0f}, 38.0f);
-    drawScreenKnob(g, "talk", "TALK", {870.0f, 318.0f}, 38.0f);
+    drawScreenKnob(g, "character", "CHARACTER", {720.0f, 348.0f}, 38.0f);
+    drawScreenKnob(g, "talk", "TALK", {870.0f, 348.0f}, 38.0f);
     g.setColour(screenLine.withAlpha(0.7f));
     g.drawVerticalLine(625, 262.0f, 470.0f);
 }
@@ -1331,14 +1423,11 @@ void ShiftyEditor::drawDriveScreen(juce::Graphics& g) {
     const auto engine = plugin.engineMode();
     const bool original = engine == EngineMode::original;
     const int model = juce::jlimit(0, shifty::driveModelCount - 1, juce::roundToInt(valueOf("driveModel")));
-    g.setFont(juce::Font(juce::FontOptions(displayTypeface).withHeight(32.0f)));
-    g.setColour(screenText);
-    g.drawFittedText("DRIVE", juce::Rectangle<int>(184, 202, 200, 42), juce::Justification::centredLeft, 1);
     const float smash = valueOf("smash");
+    // Keep the complete summary below the left curve, freeing SMASH's own heading row.
     drawText(g, juce::String(original ? "ORIGINAL DRIVE" : driveModelNames[model]) + "  " + formatValue("drive", valueOf("drive"))
                     + "    SMASH " + formatValue("smash", smash),
-             {500, 204, 440, 38}, 19.0f, lime, juce::Justification::centredRight);
-
+             {184, 460, 420, 26}, 19.0f, lime, juce::Justification::centredLeft);
     // Left: the model and its curve.
     drawText(g, "MODEL", {184, driveModelBounds.getY(), 104, driveModelBounds.getHeight()}, 21.0f, screenText,
              juce::Justification::centredLeft);
@@ -1392,20 +1481,23 @@ void ShiftyEditor::drawDriveScreen(juce::Graphics& g) {
     drawText(g, "OUT", {box.getX() + 4.0f, box.getY() + 3.0f, 36.0f, 20.0f}, 14.0f, muted);
 
     static const char* descriptions[] = {
-        "The 0.5 drive: a gentle, even curve that gets louder as you turn it up.",
-        "Tape: highs saturate first and come back compressed. Smooth, glued, odd harmonics.",
-        "Tube: a triode stage. Clean lows, even harmonics in the mids; loud notes bloom and sag.",
-        "Fuzz: a mid push into diode and transistor clipping. The note squares up: growl and spit." };
-    g.setFont(juce::Font(juce::FontOptions(normalTypeface).withHeight(17.0f)));
-    g.setColour(muted);
-    g.drawFittedText(original ? juce::String("This original 0.4 sound keeps its own drive. VOICE > USE LATEST SOUND to use the models; SMASH works on every sound.")
-                              : juce::String(descriptions[model]) + " DRIVE sets how hard.",
-                     juce::Rectangle<int>(352, 314, 252, 146), juce::Justification::centredLeft, 6);
+        "SOFT: gentle and smooth. Gets louder as DRIVE rises.",
+        "TAPE: smooth and glued. Bright edges soften.",
+        "TUBE: warm and round. Lows stay clean, loud notes swell.",
+        "FUZZ: bold and gritty. Notes growl and spit." };
+    juce::AttributedString description;
+    description.append(original ? juce::String("Original DRIVE preserved. VOICE upgrades it; UNDO restores it.")
+        : juce::String(descriptions[model]) + " DRIVE sets how hard.",
+        juce::Font(juce::FontOptions(normalTypeface).withHeight(17.0f)), muted);
+    juce::TextLayout descriptionLayout;
+    descriptionLayout.createLayout(description, 252.0f);
+    descriptionLayout.draw(g, {352.0f, box.getCentreY() - descriptionLayout.getHeight() * 0.5f,
+                               252.0f, descriptionLayout.getHeight()});
 
     g.setColour(screenLine.withAlpha(0.7f));
     g.drawVerticalLine(625, 262.0f, 470.0f);
 
-    // Right: SMASH, what each band is doing now.
+    // Right: BEFORE's SMASH heading and amount, above the live band meters.
     const bool on = smash > 0.0005f;
     drawText(g, "SMASH", {650, 254, 120, 30}, 21.0f, screenText, juce::Justification::centredLeft);
     drawText(g, on ? "AMOUNT " + juce::String(juce::roundToInt(smash * 100.0f)) + "%" : juce::String("OFF: USE THE STRIP KNOB"),
@@ -1415,8 +1507,8 @@ void ShiftyEditor::drawDriveScreen(juce::Graphics& g) {
     const float engaged = juce::jlimit(0.0f, 1.0f, live.smashEngaged);
     for (size_t b = 0; b < 3; ++b) {
         const float y = 290.0f + static_cast<float>(b) * 25.0f;
-        const juce::Rectangle<float> track {706.0f, y, 226.0f, 17.0f};
-        drawText(g, bandNames[b], {650.0f, y - 4.0f, 54.0f, 25.0f}, 16.0f, screenText, juce::Justification::centredLeft);
+        const juce::Rectangle<float> track {706.0f, y, 226.0f, 22.0f};
+        drawText(g, bandNames[b], {650.0f, y - 1.0f, 54.0f, 25.0f}, 16.0f, screenText, juce::Justification::centredLeft);
         g.setColour(juce::Colour(0xff123f31));
         g.fillRoundedRectangle(track, 8.5f);
         g.setColour(screenLine);
@@ -1437,9 +1529,9 @@ void ShiftyEditor::drawDriveScreen(juce::Graphics& g) {
             g.fillRoundedRectangle(fill, 6.0f);
         }
     }
-    drawText(g, "DOWN", {708, 362, 80, 16}, 13.0f, juce::Colour(0xffff8f67), juce::Justification::centredLeft);
-    drawText(g, "0", {809, 362, 20, 16}, 13.0f, muted);
-    drawText(g, "UP", {850, 362, 80, 16}, 13.0f, lime, juce::Justification::centredRight);
+    drawText(g, "DOWN", {708, 363, 80, 22}, 13.0f, juce::Colour(0xffff8f67), juce::Justification::centredLeft);
+    drawText(g, "0", {809, 363, 20, 22}, 13.0f, muted);
+    drawText(g, "UP", {850, 363, 80, 22}, 13.0f, lime, juce::Justification::centredRight);
     drawScreenKnob(g, "smashTime", "TIME", smashTimeCentre, smashDetailRadius);
     drawScreenKnob(g, "smashBalance", "UP / DOWN", smashBalanceCentre, smashDetailRadius);
 }
@@ -1469,14 +1561,14 @@ void ShiftyEditor::drawMotionScreen(juce::Graphics& g) {
     juce::String headline;
     if (motionTab == MotionTab::lfo) {
         const int target = engine == EngineMode::talk ? juce::roundToInt(valueOf("motionTarget")) : 0;
-        headline = isOn("motionEnable") ? (target == 0 ? "LFO MOVES SHIFT" : target == 1 ? "LFO MOVES THE VOWEL" : "LFO MOVES SHIFT + VOWEL")
-                                        : "MOTION IS OFF";
+        headline = isOn("motionEnable") ? juce::String::fromUTF8(target == 0 ? "LFO → SHIFT" : target == 1 ? "LFO → VOWEL" : "LFO → BOTH")
+                                        : juce::String("MOTION IS OFF");
     } else if (motionTab == MotionTab::envelope) {
         headline = engine == EngineMode::talk ? "LEVEL MOVES THE VOWEL" : "LEVEL MOVES SHIFT";
     } else {
-        headline = "EACH NOTE STARTS A SWEEP";
+        headline = juce::String::fromUTF8("NOTE → SWEEP");
     }
-    drawText(g, headline, {520, 204, 420, 38}, 19.0f, isOn("motionEnable") || motionTab != MotionTab::lfo ? lime : muted,
+    drawText(g, headline, {520, 247, 420, 42}, 19.0f, isOn("motionEnable") || motionTab != MotionTab::lfo ? lime : muted,
              juce::Justification::centredRight);
 
     if (motionTab == MotionTab::lfo) drawLfoTab(g);
@@ -1488,7 +1580,7 @@ void ShiftyEditor::drawMotionScreen(juce::Graphics& g) {
 
 void ShiftyEditor::drawLfoTab(juce::Graphics& g) {
     const auto engine = plugin.engineMode();
-    const juce::Rectangle<float> graph {237.0f, 255.0f, 691.0f, 117.0f};
+    const juce::Rectangle<float> graph {237.0f, 307.0f, 691.0f, 103.0f};
     g.setColour(juce::Colour(0xff246d47).withAlpha(0.5f));
     for (int i = 0; i <= 20; ++i)
         g.drawVerticalLine(juce::roundToInt(graph.getX() + graph.getWidth() * i / 20.0f),
@@ -1522,15 +1614,15 @@ void ShiftyEditor::drawLfoTab(juce::Graphics& g) {
             g.fillEllipse(x - 7.0f, y - 7.0f, 14.0f, 14.0f);
         }
     }
-    drawText(g, "+12", {166, 244, 64, 28}, 19.0f, screenText);
-    drawText(g, "0", {195, 302, 35, 28}, 19.0f, screenText);
-    drawText(g, "-12", {166, 360, 64, 28}, 19.0f, screenText);
-    drawText(g, "0", {232, 379, 35, 28}, 19.0f, screenText);
-    drawText(g, "2 CYCLES", {825, 379, 107, 28}, 19.0f, screenText);
+    drawText(g, "+12", {166, graph.getY() - 11.0f, 64, 28}, 19.0f, screenText);
+    drawText(g, "0", {195, graph.getCentreY() - 11.0f, 35, 28}, 19.0f, screenText);
+    drawText(g, "-12", {166, graph.getBottom() - 11.0f, 64, 28}, 19.0f, screenText);
+    drawText(g, "0", {232, 417, 35, 24}, 19.0f, screenText);
+    drawText(g, "2 CYCLES", {825, 417, 107, 24}, 19.0f, screenText);
 
     g.setColour(juce::Colour(0xff39a65b).withAlpha(0.9f));
-    g.drawRoundedRectangle(juce::Rectangle<float>(170, 416, 781, 55), 6.0f, 1.0f);
-    for (int i = 1; i < 5; ++i) g.drawVerticalLine(juce::roundToInt(lfoCells[i].getX()), 424.0f, 465.0f);
+    g.drawRoundedRectangle(juce::Rectangle<float>(170, 441, 781, 42), 6.0f, 1.0f);
+    for (int i = 1; i < 5; ++i) g.drawVerticalLine(juce::roundToInt(lfoCells[i].getX()), 447.0f, 477.0f);
     static const char* shapeNames[] = {"SINE", "TRIANGLE", "RAMP UP", "RAMP DOWN"};
     drawText(g, shapeNames[shape], lfoCells[0].reduced(4.0f, 4.0f), 21.0f, screenText);
     if (isOn("motionSync")) {
@@ -1538,9 +1630,9 @@ void ShiftyEditor::drawLfoTab(juce::Graphics& g) {
         const int rate = juce::jlimit(0, 4, juce::roundToInt(valueOf("motionRate")));
         drawText(g, juce::String("RATE ") + rateNames[rate], lfoCells[1].reduced(4.0f, 4.0f), 21.0f, screenText);
     } else {
-        drawText(g, "RATE", {336, 420, 60, 46}, 20.0f, screenText);
+        drawText(g, "RATE", {336, 441, 60, 42}, 20.0f, screenText);
     }
-    drawText(g, "DEPTH", {524, 420, 68, 46}, 20.0f, screenText);
+    drawText(g, "DEPTH", {524, 441, 68, 42}, 20.0f, screenText);
     drawText(g, isOn("motionSync") ? "SYNC ON" : "SYNC OFF", lfoCells[3].reduced(4.0f, 4.0f), 20.0f,
              isOn("motionSync") ? lime : screenText);
     if (engine == EngineMode::talk) {
@@ -1556,9 +1648,9 @@ void ShiftyEditor::drawEnvelopeTab(juce::Graphics& g) {
     const auto engine = plugin.engineMode();
     const float amount = valueOf("envAmount");
     // Meters: input level (follower) and what it moves.
-    const juce::Rectangle<float> levelTrack {300, 270, 600, 26}, moveTrack {300, 330, 600, 26};
-    drawText(g, "LEVEL", {184, 266, 110, 34}, 20.0f, screenText, juce::Justification::centredLeft);
-    drawText(g, engine == EngineMode::talk ? "VOWEL" : "SHIFT", {184, 326, 110, 34}, 20.0f, screenText,
+    const juce::Rectangle<float> levelTrack {300, 304, 600, 26}, moveTrack {300, 360, 600, 26};
+    drawText(g, "LEVEL", {184, 300, 110, 34}, 20.0f, screenText, juce::Justification::centredLeft);
+    drawText(g, engine == EngineMode::talk ? "VOWEL" : "SHIFT", {184, 356, 110, 34}, 20.0f, screenText,
              juce::Justification::centredLeft);
     for (const auto& track : { levelTrack, moveTrack }) {
         g.setColour(juce::Colour(0xff123f31));
@@ -1593,8 +1685,8 @@ void ShiftyEditor::drawEnvelopeTab(juce::Graphics& g) {
 void ShiftyEditor::drawYoiTab(juce::Graphics& g) {
     const float from = valueOf("yoiFrom"), to = valueOf("yoiTo"), amount = valueOf("yoiAmount");
     // The sweep: FROM vowel -> TO vowel, eased, with the live position.
-    const juce::Rectangle<float> area {300, 258, 560, 120};
-    const auto boxFor = [](float x) { return juce::Rectangle<float>(x - 40.0f, 288.0f, 80.0f, 60.0f); };
+    const juce::Rectangle<float> area {300, 270, 560, 120};
+    const auto boxFor = [](float x) { return juce::Rectangle<float>(x - 40.0f, 300.0f, 80.0f, 60.0f); };
     for (const auto& [x, value, label] : { std::tuple<float, float, const char*>{area.getX(), from, "FROM"},
                                            std::tuple<float, float, const char*>{area.getRight(), to, "TO"} }) {
         const auto box = boxFor(x);
@@ -1611,7 +1703,7 @@ void ShiftyEditor::drawYoiTab(juce::Graphics& g) {
         const float t = static_cast<float>(i) / 64.0f;
         const float eased = 1.0f - (1.0f - t) * (1.0f - t);
         const float x = x0 + (x1 - x0) * t;
-        const float y = 348.0f - 60.0f * eased;
+        const float y = 360.0f - 60.0f * eased;
         if (i == 0) sweep.startNewSubPath(x, y);
         else sweep.lineTo(x, y);
     }
@@ -1621,9 +1713,9 @@ void ShiftyEditor::drawYoiTab(juce::Graphics& g) {
         // live.yoi is the eased position; invert the ease for the dot's x.
         const float t = 1.0f - std::sqrt(juce::jmax(0.0f, 1.0f - live.yoi));
         g.setColour(lime);
-        g.fillEllipse(x0 + (x1 - x0) * t - 8.0f, 348.0f - 60.0f * live.yoi - 8.0f, 16.0f, 16.0f);
+        g.fillEllipse(x0 + (x1 - x0) * t - 8.0f, 360.0f - 60.0f * live.yoi - 8.0f, 16.0f, 16.0f);
     }
-    drawText(g, "ON EVERY NEW NOTE", {area.getX() + 60.0f, 350.0f, area.getWidth() - 120.0f, 26.0f}, 16.0f, muted);
+    drawText(g, "ON EVERY NEW NOTE", {area.getX() + 60.0f, 378.0f, area.getWidth() - 120.0f, 26.0f}, 16.0f, muted);
 
     g.setColour(juce::Colour(0xff39a65b).withAlpha(0.9f));
     g.drawRoundedRectangle(juce::Rectangle<float>(170, 416, 781, 55), 6.0f, 1.0f);
@@ -1654,90 +1746,56 @@ void ShiftyEditor::toggleFavorite(const juce::String& folder, const juce::String
 }
 
 void ShiftyEditor::drawPresetsScreen(juce::Graphics& g) {
-    drawText(g, "PRESETS", {192, 201, 215, 45}, 35.0f, screenText,
-             juce::Justification::centredLeft);
-    if (savingPreset) {
-        const juce::Rectangle<float> panel {242, 262, 637, 196};
-        g.setColour(juce::Colour(0xff032a1e).withAlpha(0.96f));
-        g.fillRoundedRectangle(panel, 12.0f);
-        g.setColour(lime);
-        g.drawRoundedRectangle(panel, 12.0f, 1.5f);
-        drawText(g, "SAVE USER PRESET", {277, 268, 554, 32}, 23.0f, screenText);
-        g.setColour(juce::Colour(0xff123f31));
-        g.fillRoundedRectangle(saveFolderPickBounds, 8.0f);
-        g.setColour(screenLine);
-        g.drawRoundedRectangle(saveFolderPickBounds, 8.0f, 1.4f);
-        drawText(g, "FOLDERS", saveFolderPickBounds, 17.0f, screenText);
-        const auto name = juce::File::createLegalFileName(presetNameEditor.getText().trim());
-        const auto folder = cleanFolderName(presetFolderEditor.getText());
-        const auto target = (folder.isEmpty() ? plugin.userPresetDirectory() : plugin.userPresetDirectory().getChildFile(folder))
-                                .getChildFile(name + ".shifty");
-        const bool replaces = name.isNotEmpty() && target.existsAsFile();
-        drawText(g, juce::String::fromUTF8(replaces ? "Return replaces your preset of this name  \xc2\xb7  Esc cancels"
-                                                    : "Return saves  \xc2\xb7  Esc cancels  \xc2\xb7  folder is optional"),
-                 {262, 404, 597, 30}, 18.0f, replaces ? juce::Colour(0xffff8f67) : muted);
+    if(savingPreset) {
+        drawText(g,"SAVE USER PRESET",{277,250,554,42},23,screenText);
+        drawText(g,"FOLDERS",saveFolderPickBounds,17,screenText);
+        const auto message=saveFlow.reason.empty()?juce::String("Return or SAVE saves. Escape cancels.")
+            :juce::String::fromUTF8(saveFlow.reason.c_str());
+        const float artScale=static_cast<float>(getWidth())/shellWidth;
+        juce::AttributedString text;
+        text.append(message,vfd::ui::textFont(normalTypeface,14/artScale,14/artScale),screenText);
+        juce::TextLayout layout;layout.createLayout(text,700);
+        layout.draw(g,{210,400,700,50});
+        drawText(g,"CANCEL",{752,451,150,42},19,screenText);
+        vfd::ui::paintHeld(g,{752,451,150,42},cancelSaveButton->isDown());
         return;
     }
-    {
-        // Random preset: a die showing five.
-        const bool hot = randomPresetButton->isMouseOver();
-        const auto die = randomPresetBounds.reduced(6.0f);
-        g.setColour((hot ? lime : screenText).withAlpha(hot ? 0.16f : 0.08f));
-        g.fillRoundedRectangle(die, 6.0f);
-        g.setColour(hot ? lime : screenText);
-        g.drawRoundedRectangle(die, 6.0f, 2.0f);
-        const float r = 2.7f, inset = die.getWidth() * 0.27f;
-        for (const auto pip : { die.getTopLeft() + juce::Point<float>(inset, inset), die.getTopRight() + juce::Point<float>(-inset, inset),
-                                die.getCentre(),
-                                die.getBottomLeft() + juce::Point<float>(inset, -inset), die.getBottomRight() + juce::Point<float>(-inset, -inset) })
-            g.fillEllipse(pip.x - r, pip.y - r, 2.0f * r, 2.0f * r);
-        if (randomPresetButton->hasKeyboardFocus(true))
-            g.drawRoundedRectangle(randomPresetBounds, 8.0f, 1.5f);
-    }
-    const char* filters[] = {"FACTORY", "USER", "FAV"};
-    const juce::Rectangle<float> areas[] = {{186, 251, 146, 42}, {333, 251, 126, 42},
-                                           {460, 251, 117, 42}};
-    for (int i = 0; i < 3; ++i) {
-        if (static_cast<int>(presetFilter) == i) {
-            g.setColour(lime.withAlpha(0.17f));
-            g.fillRoundedRectangle(areas[i], 6.0f);
-            g.setColour(lime);
-            g.drawRoundedRectangle(areas[i], 6.0f, 1.3f);
+    const char* filters[]{"FACTORY","USER","FAV"};
+    for(int i=0;i<3;++i) {
+        if(static_cast<int>(presetFilter)==i) {
+            g.setColour(lime.withAlpha(.17f));g.fillRoundedRectangle(presetFilterBounds[i],6);
+            g.setColour(lime);g.drawRoundedRectangle(presetFilterBounds[i],6,1.3f);
         }
-        drawText(g, filters[i], areas[i], 21.0f, screenText);
+        drawText(g,filters[i],presetFilterBounds[i],21,screenText);
     }
-    // Folder chip
     g.setColour(juce::Colour(0xff123f31));
-    g.fillRoundedRectangle(folderChipBounds, 19.0f);
+    g.fillRoundedRectangle(folderChipBounds, 15.0f);
     g.setColour(presetFolderFilter.isEmpty() ? screenLine : lime);
-    g.drawRoundedRectangle(folderChipBounds, 19.0f, 1.4f);
-    drawText(g, (presetFolderFilter.isEmpty() ? juce::String("ALL FOLDERS") : presetFolderFilter.toUpperCase()) + juce::String::fromUTF8("  \xe2\x96\xbe"),
-             folderChipBounds, 19.0f, presetFolderFilter.isEmpty() ? screenText : lime);
-
-    for (int row = 0; row < 4; ++row) {
-        const int index = firstPreset + row;
-        if (index >= static_cast<int>(presetItems.size())) break;
-        const auto& item = presetItems[static_cast<size_t>(index)];
-        const juce::Rectangle<float> area {183.0f, 302.0f + row * 35.0f, 749.0f, 34.0f};
-        if (selectedPreset == index) {
-            g.setColour(lime.withAlpha(0.18f));
-            g.fillRoundedRectangle(area, 5.0f);
-        }
-        drawText(g, item.name, area.reduced(15.0f, 0.0f).withTrimmedRight(220.0f), 22.0f,
-                 selectedPreset == index ? lime : screenText, juce::Justification::centredLeft);
-        drawText(g, item.folder.toUpperCase(), {area.getRight() - 250.0f, area.getY(), 210.0f, area.getHeight()}, 16.0f,
-                 muted, juce::Justification::centredRight);
-        if (isFavorite(item.folder, item.name))
-            drawFavoriteStar(g, {914.0f, area.getCentreY()}, 10.0f, true, lime);
+    g.drawRoundedRectangle(folderChipBounds, 15.0f, 1.4f);
+    drawText(g,(presetFolderFilter.isEmpty()?juce::String("ALL FOLDERS"):presetFolderFilter.toUpperCase())+juce::String::fromUTF8("  \xe2\x96\xbe"),
+        folderChipBounds,19,presetFolderFilter.isEmpty() ? screenText : lime);
+    if(presetItems.empty()) {
+        juce::AttributedString text;
+        text.append(emptyPresetMessageForTesting(),vfd::ui::textFont(normalTypeface,22),screenText);
+        juce::TextLayout layout;layout.createLayout(text,700);layout.draw(g,{196,325,720,100});
+    }
+    for(int row=0;row<4;++row) {
+        const int index=firstPreset+row;if(index>=(int)presetItems.size())break;
+        const auto& item=presetItems[(size_t)index];
+        const juce::Rectangle<float> area{183,presetListTop+row*presetRowHeight,749,presetRowHeight};
+        if(selectedPreset==index) {g.setColour(lime.withAlpha(.18f));g.fillRoundedRectangle(area,5);}
+        g.setColour(selectedPreset==index?lime:screenText);
+        g.setFont(vfd::ui::textFont(normalTypeface,22));
+        g.drawText(item.name,area.reduced(15,0).withTrimmedRight(220),juce::Justification::centredLeft,true);
+        drawText(g,item.folder.toUpperCase(),{area.getRight()-250,area.getY(),210,area.getHeight()},16,
+            muted,juce::Justification::centredRight);
+        if(isFavorite(item.folder,item.name))drawFavoriteStar(g,{914,area.getCentreY()},10,true,lime);
     }
     g.setColour(lime.withAlpha(0.7f));
     g.drawHorizontalLine(442, 185.0f, 932.0f);
-    const int total = static_cast<int>(presetItems.size());
-    juce::String count = juce::String(total) + " presets";
-    if (total > 4)
-        count << "  " << (firstPreset + 1) << "-" << juce::jmin(total, firstPreset + 4);
-    drawText(g, count, {193, 446, 300, 34}, 18.0f, muted, juce::Justification::centredLeft);
-    drawText(g, "SAVE AS", {797, 443, 129, 35}, 20.0f, lime);
+    juce::String count=juce::String((int)presetItems.size())+" presets";
+    if(presetItems.size()>4)count<<"  "<<(firstPreset+1)<<juce::String::fromUTF8("–")<<juce::jmin((int)presetItems.size(),firstPreset+4);
+    drawText(g,count,{193,446,400,34},18,muted,juce::Justification::centredLeft);
 }
 
 void ShiftyEditor::drawKnob(juce::Graphics& g, const char* id,
@@ -1854,7 +1912,7 @@ void ShiftyEditor::drawControlPanel(juce::Graphics& g) {
     for (const auto& c : controls) {
         if (!c.lockButton) continue;
         const bool locked = plugin.isParameterLocked(c.id);
-        drawPadlock(g, knobLockBounds(c.id), locked, ink.withAlpha(locked ? 1.0f : 0.65f));
+        drawKnobPadlock(g, c.id, locked);
         if (c.lockButton->hasKeyboardFocus(true)) {
             g.setColour(ink);
             g.drawRoundedRectangle(knobLockBounds(c.id), 5.0f, 1.7f);
@@ -1925,14 +1983,16 @@ void ShiftyEditor::drawUtilityPanel(juce::Graphics& g) {
         g.fillRoundedRectangle(area, 12.0f);
         g.setColour(ink.withAlpha(0.85f));
         g.drawRoundedRectangle(area, 12.0f, 2.2f);
-        drawText(g, label, area.reduced(7.0f, 1.0f), textSize,
+        drawText(g, label, primary ? area.withTrimmedLeft(28) : area.reduced(7.0f, 1.0f), textSize,
                  ink.withAlpha(enabled ? 1.0f : 0.4f));
+        vfd::ui::paintHeld(g, area, button.isDown(), 12);
         if (button.hasKeyboardFocus(true)) {
             g.setColour(ink);
             g.drawRoundedRectangle(area.expanded(3), 14.0f, 1.8f);
         }
     };
-    drawAction(*randomButton, randomBounds, "RANDOM", 29.0f, true, true);
+    drawAction(*randomButton, randomBounds, "NEW", 29.0f, true, true);
+    vfd::ui::drawDie(g, {randomBounds.getX()+9, randomBounds.getY()+17, 24,24}, lime, ink);
     drawAction(*locksButton, locksBounds, "LOCKS", 27.0f, false, true);
     int lockCount = plugin.isParameterLocked(ShiftyProcessor::engineLockId) ? 1 : 0;
     for (const auto& id : ShiftyProcessor::randomizableParameterIds())
@@ -1959,31 +2019,55 @@ void ShiftyEditor::drawUtilityPanel(juce::Graphics& g) {
 }
 
 void ShiftyEditor::timerCallback() {
-    undoButton->setEnabled(plugin.canUndo());
-    redoButton->setEnabled(plugin.canRedo());
-    plugin.copySpectrum(inputSpectrum, outputSpectrum);
-    for (int channel = 0; channel < 2; ++channel)
-        meterPeaks[static_cast<size_t>(channel)] = std::max(
-            plugin.outputPeak(channel), meterPeaks[static_cast<size_t>(channel)] * 0.86f);
-    const auto previousEngine = live.engine;
-    live = plugin.display();
-    live.engine = plugin.engineMode();
-    // Glow: about -42 dBFS out is dark, -6 dBFS is full. Quick to light, slower to fade, like a
-    // lamp behind the plastic; the light's position and tint glide rather than jump.
-    const float outDb = juce::Decibels::gainToDecibels(juce::jmax(meterPeaks[0], meterPeaks[1]), -100.0f);
-    const float glowTarget = isOn("bypass") ? 0.0f : juce::jlimit(0.0f, 1.0f, (outDb + 42.0f) / 36.0f);
-    glowLevel += (glowTarget - glowLevel) * (glowTarget > glowLevel ? 0.5f : 0.12f);
-    if (glowLevel < 0.004f) glowLevel = 0.0f;
-    glowShift += (juce::jlimit(-12.0f, 12.0f, live.shift) - glowShift) * 0.3f;
-    glowVowel += (live.morph - glowVowel) * 0.25f;
-    syncLoadedPreset();
-    updateValueLabels();
-    bool needsPageUpdate = live.engine != previousEngine;
-    if (page == Page::motion)
-        if (auto* freeRate = control("motionFreeHz"))
-            if (motionTab == MotionTab::lfo && freeRate->slider->isVisible() == isOn("motionSync")) needsPageUpdate = true;
-    if (needsPageUpdate) updatePage();
-    repaint();
+    const bool visible=isShowing();
+    const int poll=idlePolicy.pollIntervalMs(visible);
+    if(getTimerInterval()!=poll)startTimer(poll);
+    const auto now=vfd::ui::monotonicMs();
+    if(toastUntil!=0 && now>=toastUntil){toast.clear();toastUntil=0;repaint(presetRowBounds().name);}
+    undoButton->setEnabled(!savingPreset && plugin.canUndo());redoButton->setEnabled(!savingPreset && plugin.canRedo());
+    juce::String lockSignature;
+    for(const auto& id:ShiftyProcessor::randomizableParameterIds())lockSignature+=plugin.isParameterLocked(id)?"1":"0";
+    lockSignature+=plugin.isParameterLocked(ShiftyProcessor::engineLockId)?"1":"0";
+    const auto signature=soundSignature()+plugin.currentPresetFolder()+"/"+plugin.currentPresetName()+lockSignature;
+    const bool changed=signature!=lastUiSignature;
+    lastUiSignature=signature;
+    if(changed){idlePolicy.userInput(now);syncLoadedPreset();updateValueLabels();updatePage();repaint();}
+    // Polling remains cheap while hidden; transient maxima stay held until a visible read.
+    if(!visible)return;
+    if(!idlePolicy.awake(plugin.displayActivity(),now) && meterPeaks==std::array<float,2>{0,0} && juce::exactlyEqual(glowLevel,0.0f))return;
+    auto next=plugin.display();next.engine=plugin.engineMode();
+    if(!idlePolicy.markersMoving(plugin.displayActivity(),now)) {
+        next.lfoPhase=live.lfoPhase;next.lfoValue=live.lfoValue;
+        next.envelope=live.envelope;next.yoi=live.yoi;
+        next.shift=live.shift;next.morph=live.morph;
+        next.talk=live.talk;next.detected=live.detected;next.moved=live.moved;
+    }
+    bool textChanged=false;
+    if(now-pitchReadAt>=100){pitchReadAt=now;textChanged=!juce::exactlyEqual(textPitch,next.pitch) || !juce::exactlyEqual(textConfidence,next.confidence);
+        textPitch=next.pitch;textConfidence=next.confidence;}
+    const bool displayChanged=next.engine!=live.engine || next.envelopeValid!=live.envelopeValid
+        || next.detected!=live.detected || next.moved!=live.moved
+        || next.talk.frequency!=live.talk.frequency || next.talk.bandwidth!=live.talk.bandwidth
+        || next.talk.gain!=live.talk.gain || !juce::exactlyEqual(next.talk.body,live.talk.body)
+        || !juce::exactlyEqual(next.shift,live.shift) || !juce::exactlyEqual(next.morph,live.morph) || !juce::exactlyEqual(next.lfoPhase,live.lfoPhase)
+        || !juce::exactlyEqual(next.lfoValue,live.lfoValue) || !juce::exactlyEqual(next.envelope,live.envelope) || !juce::exactlyEqual(next.yoi,live.yoi)
+        || next.smashGain!=live.smashGain || !juce::exactlyEqual(next.smashEngaged,live.smashEngaged) || textChanged;
+    const bool engineChanged=next.engine!=live.engine;live=next;
+    std::array<float,64> in{},out{};plugin.copySpectrum(in,out);
+    const bool spectraChanged=in!=inputSpectrum || out!=outputSpectrum;inputSpectrum=in;outputSpectrum=out;
+    const auto oldMeters=meterPeaks;
+    for(int c=0;c<2;++c){auto& peak=meterPeaks[(size_t)c];peak=std::max(plugin.consumeOutputPeak(c),peak*.86f);if(peak<.0001f)peak=0;}
+    const float oldGlow=glowLevel,oldShift=glowShift,oldVowel=glowVowel;
+    const float outDb=juce::Decibels::gainToDecibels(juce::jmax(meterPeaks[0],meterPeaks[1]),-100.0f);
+    const float target=isOn("bypass")?0.0f:juce::jlimit(0.0f,1.0f,(outDb+42)/36);
+    glowLevel+=(target-glowLevel)*(target>glowLevel?.5f:.12f);if(glowLevel<.004f)glowLevel=0;
+    if(glowLevel>0){glowShift+=(juce::jlimit(-12.0f,12.0f,live.shift)-glowShift)*.3f;glowVowel+=(live.morph-glowVowel)*.25f;}
+    if(engineChanged)updatePage();
+    if(!juce::exactlyEqual(glowLevel,oldGlow) || (glowLevel>0 && (!juce::exactlyEqual(oldShift,glowShift) || !juce::exactlyEqual(oldVowel,glowVowel))))repaint();
+    else {
+        if(displayChanged || spectraChanged)repaint(scaled({141,230,840,277}));
+        if(oldMeters!=meterPeaks || displayChanged)repaint(scaled({141,1005,840,100}));
+    }
 }
 
 void ShiftyEditor::refreshPresetList() {
@@ -2031,10 +2115,11 @@ void ShiftyEditor::refreshPresetList() {
 }
 
 void ShiftyEditor::loadSelectedPreset() {
-    if (selectedPreset < 0 || selectedPreset >= static_cast<int>(presetItems.size())) return;
+    if (savingPreset || selectedPreset < 0 || selectedPreset >= static_cast<int>(presetItems.size())) return;
     const auto& item = presetItems[static_cast<size_t>(selectedPreset)];
     if (item.factoryIndex >= 0) plugin.loadFactoryPreset(item.factoryIndex);
     else plugin.loadUserPreset(item.file);
+    loadedSoundSignature = soundSignature();
     syncLoadedPreset();
     updateValueLabels();
     updatePage();
@@ -2066,18 +2151,17 @@ void ShiftyEditor::showSelectedRow() {
 }
 
 void ShiftyEditor::stepPreset(int direction) {
-    // The arrow keys browse the PRESETS list exactly as it is shown (tab, folder and search, in its order),
-    // on every page, wrapping at the ends, and load a row as a double-click does: one Undo step. From a
-    // sound that is not in the list (a RANDOM variation), they step from the highlighted row.
-    // Not while a preset is being saved: the save panel would save a different sound.
-    if (savingPreset || presetItems.empty() || direction == 0) return;
-    const int count = static_cast<int>(presetItems.size());
-    int anchor = indexOfLoadedPreset();
-    if (anchor < 0) anchor = selectedPreset;
-    selectedPreset = juce::isPositiveAndBelow(anchor, count) ? (anchor + (direction > 0 ? 1 : count - 1)) % count
-                                                             : (direction > 0 ? 0 : count - 1);
-    showSelectedRow();
-    loadSelectedPreset();
+    if(savingPreset || direction==0)return;
+    const auto bank=wholePresetBank();if(bank.empty())return;
+    int anchor=-1;
+    for(int i=0;i<(int)bank.size();++i)
+        if(bank[(size_t)i].folder+"/"+bank[(size_t)i].name==plugin.currentPresetFolder()+"/"+plugin.currentPresetName())anchor=i;
+    if(anchor<0 && selectedPreset>=0 && selectedPreset<(int)presetItems.size()) {
+        const auto& selected=presetItems[(size_t)selectedPreset];
+        for(int i=0;i<(int)bank.size();++i)if(bank[(size_t)i].folder==selected.folder && bank[(size_t)i].name==selected.name)anchor=i;
+    }
+    const int n=(int)bank.size();
+    loadPresetItem(bank[(size_t)(anchor<0?(direction>0?0:n-1):(anchor+(direction>0?1:n-1))%n)]);
 }
 
 void ShiftyEditor::syncLoadedPreset() {
@@ -2086,6 +2170,9 @@ void ShiftyEditor::syncLoadedPreset() {
     if (key == loadedKey) return;
     loadedKey = key;
     loadedIsSaved = isSavedPreset(folder, name);
+    loadedSoundSignature = soundSignature();
+    const auto tip = vfd::ui::presetTooltip(name,folder)+"\n"+engineName(plugin.engineMode())+juce::String::fromUTF8(" · ")+latencyText(plugin.engineMode(),plugin.classicLowLatency(),plugin.getSampleRate());
+    presetNameButton->setTooltip(tip);presetDropdownButton->setTooltip(tip);
     // The highlight follows whatever loaded the sound (arrows, the die, a double-click, UNDO, the host).
     // A sound that is not in the list leaves it where it was, so the arrows go on from there.
     if (const int index = indexOfLoadedPreset(); index >= 0) {
@@ -2115,61 +2202,276 @@ void ShiftyEditor::updateFavoriteButton() {
     const bool favorite = loadedIsSaved && isFavorite(plugin.currentPresetFolder(), plugin.currentPresetName());
     favoriteButton->setEnabled(loadedIsSaved);
     favoriteButton->setMouseCursor(loadedIsSaved ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
-    favoriteButton->setTooltip(!loadedIsSaved ? "Only saved presets can be favorites. Save this sound with SAVE AS on the PRESETS page, then star it."
+    favoriteButton->setTooltip(!loadedIsSaved ? "Only saved presets can be favorites. Use SAVE, then star it."
                                : favorite ? "Remove this preset from FAV" : "Add this preset to FAV");
 }
 
 void ShiftyEditor::loadRandomPreset() {
-    // From the list as filtered now, never the sound already loaded. The 24
-    // original 0.4.2 sounds barely change a plain synth, so the dice skips them
-    // unless the list holds nothing else (e.g. the Classic folder).
-    std::vector<int> picks, originals;
-    const auto currentFolder = plugin.currentPresetFolder(), currentName = plugin.currentPresetName();
-    for (int i = 0; i < static_cast<int>(presetItems.size()); ++i) {
-        const auto& item = presetItems[static_cast<size_t>(i)];
-        if (item.folder == currentFolder && item.name == currentName) continue;
-        const bool original = item.factoryIndex >= 0
-            && ShiftyProcessor::factoryPresets()[static_cast<size_t>(item.factoryIndex)].engine == EngineMode::original;
-        (original ? originals : picks).push_back(i);
+    if(savingPreset)return;
+    auto bank=wholePresetBank();
+    const auto key=plugin.currentPresetFolder()+"/"+plugin.currentPresetName();
+    std::erase_if(bank,[&key](const auto& item){return item.folder+"/"+item.name==key;});
+    if(bank.empty())return;
+    loadPresetItem(bank[(size_t)presetDice.nextInt((int)bank.size())]);
+}
+
+vfd::ui::PresetRow ShiftyEditor::presetRowBounds() const {
+    // Every page shares BEFORE's name/header baseline; only the name yields to a page heading.
+    vfd::ui::PresetRow row;
+    const bool hasHeading = page == Page::voice || page == Page::drive || page == Page::presets;
+    const auto key = [this](float x, float width) {
+        return scaled({x, 202, width, 42});
+    };
+    row.name = scaled({hasHeading ? 400.0f : 184.0f, 202,
+                       hasHeading ? 226.0f : 442.0f, 42});
+    row.dropdown = key(632, 42);
+    row.shuffle = key(680, 42);
+    row.previous = key(728, 42);
+    row.next = key(776, 42);
+    row.save = key(824, 68);
+    row.fits = row.name.getWidth() > 0;
+    return row;
+}
+
+juce::Rectangle<int> ShiftyEditor::favoriteBounds() const {
+    return scaled(favoriteStarBounds);
+}
+
+juce::String ShiftyEditor::soundSignature() const {
+    juce::MemoryBlock bytes;
+    for (auto* p : plugin.getParameters()) { const float v = p->getValue(); bytes.append(&v,sizeof(v)); }
+    return bytes.toBase64Encoding() + juce::String(static_cast<int>(plugin.engineMode())) + (plugin.classicLowLatency() ? "L" : "N");
+}
+
+void ShiftyEditor::drawPresetRow(juce::Graphics& g) {
+    const auto r = presetRowBounds();
+    if (page == Page::voice || page == Page::drive || page == Page::presets) {
+        const auto heading = page == Page::voice ? "VOICE" : page == Page::drive ? "DRIVE" : "PRESETS";
+        const float artScale = static_cast<float>(getWidth()) / shellWidth;
+        g.setColour(screenText);
+        g.setFont(juce::Font(juce::FontOptions(page == Page::presets ? normalTypeface : displayTypeface)
+            .withHeight((page == Page::presets ? 35.0f : 32.0f) * artScale)));
+        g.drawText(heading, scaled(page == Page::presets ? juce::Rectangle<float>{192,201,200,45}
+                                                                       : juce::Rectangle<float>{184,202,200,42}),
+                   juce::Justification::centredLeft, true);
     }
-    if (picks.empty()) picks = originals;
-    if (picks.empty()) return;
-    selectedPreset = picks[static_cast<size_t>(presetDice.nextInt(static_cast<int>(picks.size())))];
-    firstPreset = juce::jlimit(0, std::max(0, static_cast<int>(presetItems.size()) - 4), selectedPreset - 1);
-    loadSelectedPreset();
+    const float zoom = static_cast<float>(getWidth()) / baseWidth;
+    const float artScale = static_cast<float>(getWidth()) / shellWidth;
+    auto name = plugin.currentPresetName();
+    const bool fresh = name.startsWith(juce::String::fromUTF8("NEW · "));
+    const bool edited=loadedIsSaved && loadedSoundSignature.isNotEmpty() && soundSignature()!=loadedSoundSignature && toast.isEmpty();
+    if (toast.isNotEmpty()) name = toast;
+    g.setColour(fresh || toast.isNotEmpty() ? lime : screenText);
+    g.setFont(juce::Font(juce::FontOptions(displayTypeface).withHeight(32.0f * artScale)));
+    auto nameBounds=r.name;
+    if(edited){auto mark=nameBounds.removeFromRight(juce::roundToInt(12*zoom));g.drawText("*",mark,juce::Justification::centred,false);}
+    g.drawText(name, nameBounds, juce::Justification::centredLeft,true);
+    if(savingPreset) {
+        g.setFont(juce::Font(juce::FontOptions(normalTypeface).withHeight(20.0f * artScale)));g.setColour(lime);
+        g.drawText("SAVE",r.save,juce::Justification::centred,false);
+        vfd::ui::paintHeld(g,r.save.toFloat(),savePresetButton->isDown());return;
+    }
+    g.setColour(screenText);
+    g.setFont(juce::Font(juce::FontOptions(normalTypeface).withHeight(22.0f * artScale)));
+    g.drawText(juce::String::fromUTF8("⌄"),r.dropdown.toFloat().translated(0, -5.0f * artScale),juce::Justification::centred,false);
+    g.drawText(juce::String::fromUTF8("‹"),r.previous,juce::Justification::centred,false);
+    g.drawText(juce::String::fromUTF8("›"),r.next,juce::Justification::centred,false);
+    g.setColour(lime);
+    g.setFont(juce::Font(juce::FontOptions(normalTypeface).withHeight(20.0f * artScale)));
+    g.drawText("SAVE",r.save,juce::Justification::centred,false);
+    vfd::ui::drawShuffle(g,r.shuffle.toFloat().reduced(6*zoom),screenText);
+    const auto star = favoriteBounds().toFloat();
+    if (!savingPreset) drawFavoriteStar(g,star.getCentre(),18.0f * artScale,
+        loadedIsSaved && isFavorite(plugin.currentPresetFolder(),plugin.currentPresetName()),
+        loadedIsSaved ? screenText : screenText.withAlpha(0.3f));
+    for (auto* b : { presetNameButton.get(), presetDropdownButton.get(), randomPresetButton.get(),
+                     previousPresetButton.get(), nextPresetButton.get(), savePresetButton.get(), favoriteButton.get() })
+        if (b->isVisible()) vfd::ui::paintHeld(g,b->getBounds().toFloat(),b->isDown());
+}
+
+std::vector<ShiftyEditor::PresetItem> ShiftyEditor::wholePresetBank() const {
+    std::vector<PresetItem> items;
+    const auto& bank = ShiftyProcessor::factoryPresets();
+    for (size_t i=0;i<bank.size();++i) items.push_back({bank[i].name,static_cast<int>(i),{},bank[i].folder});
+    const auto root = plugin.userPresetDirectory();
+    for (const auto& f : plugin.userPresetFiles())
+        items.push_back({ f.getFileNameWithoutExtension(),-1,f,
+            f.getParentDirectory()==root ? juce::String("User") : "User/"+f.getParentDirectory().getFileName() });
+    return items;
+}
+void ShiftyEditor::loadPresetItem(const PresetItem& item) {
+    if (savingPreset) return;
+    if (item.factoryIndex>=0) plugin.loadFactoryPreset(item.factoryIndex); else if (!plugin.loadUserPreset(item.file)) return;
+    loadedSoundSignature = soundSignature();
+    syncLoadedPreset(); updateValueLabels(); updatePage(); idlePolicy.userInput(vfd::ui::monotonicMs()); repaint();
+}
+juce::PopupMenu ShiftyEditor::createPresetMenu() {
+    juce::PopupMenu menu; menu.setLookAndFeel(menuLook.get());
+    const auto items = wholePresetBank();
+    for (const auto& folder : factoryFolders()) {
+        juce::PopupMenu group; group.setLookAndFeel(menuLook.get());
+        for (int i=0;i<(int)items.size();++i) if (items[(size_t)i].factoryIndex>=0 && items[(size_t)i].folder==folder)
+            group.addItem(i+1,items[(size_t)i].name,true,items[(size_t)i].folder==plugin.currentPresetFolder() && items[(size_t)i].name==plugin.currentPresetName());
+        menu.addSubMenu(folder,group);
+    }
+    juce::PopupMenu user; user.setLookAndFeel(menuLook.get());
+    bool any=false;
+    for(int i=0;i<(int)items.size();++i) if(items[(size_t)i].factoryIndex<0) {
+        any=true;
+        if(items[(size_t)i].folder=="User") user.addItem(i+1,items[(size_t)i].name,true,items[(size_t)i].folder==plugin.currentPresetFolder() && items[(size_t)i].name==plugin.currentPresetName());
+    }
+    for(const auto& folder:plugin.userPresetFolders()) {
+        juce::PopupMenu group; group.setLookAndFeel(menuLook.get());
+        for(int i=0;i<(int)items.size();++i) if(items[(size_t)i].factoryIndex<0 && items[(size_t)i].folder=="User/"+folder)
+            group.addItem(i+1,items[(size_t)i].name,true,items[(size_t)i].folder==plugin.currentPresetFolder() && items[(size_t)i].name==plugin.currentPresetName());
+        if(group.getNumItems()>0) user.addSubMenu(folder,group);
+    }
+    if(!any) user.addItem(9001,"No saved presets yet. Use SAVE.",false);
+    menu.addSeparator(); menu.addSubMenu("USER",user); menu.addSeparator();
+    menu.addItem(10001,juce::String::fromUTF8("Save preset…")); menu.addItem(10002,"Show presets folder");
+    return menu;
+}
+void ShiftyEditor::showPresetMenu() {
+    if(savingPreset)return;
+    const auto items=wholePresetBank();
+    createPresetMenu().showMenuAsync(vfd::ui::menuOptions(*presetNameButton),
+        [keepLook=menuLook, safe=juce::Component::SafePointer<ShiftyEditor>(this),items](int id) {
+            if(!safe || safe->savingPreset)return;
+            if(id==10001)safe->beginPresetSave();
+            else if(id==10002)vfd::ui::revealPresetFolder(safe->plugin.userPresetDirectory());
+            else if(juce::isPositiveAndBelow(id-1,(int)items.size()))safe->loadPresetItem(items[(size_t)(id-1)]);
+        });
+}
+
+vfd::ui::SaveBackend ShiftyEditor::saveBackend() {
+    const auto folder=presetFolderEditor.getText().trim();
+    const bool valid=folder.isEmpty() || (!juce::File::isAbsolutePath(folder) && !folder.containsAnyOf("/\\:")
+        && !folder.startsWithChar('.') && cleanFolderName(folder)==folder);
+    if(!valid) return { [](const std::string&) { return false; }, [](const std::string&,bool) {
+        return vfd::ui::WriteResult{false,"Use one folder name without dots or slashes."}; } };
+    const auto snapshot=pendingSaveState;
+    return vfd::ui::presetFileBackend(
+        [keepLook=menuLook, safe=juce::Component::SafePointer<ShiftyEditor>(this),folder](const juce::String& name) {
+            return safe ? safe->plugin.userPresetFile(name,folder) : juce::File();
+        },
+        [snapshot,folder](const juce::String& name) {
+            juce::MemoryBlock bytes;
+            if (juce::File::createLegalFileName(name.trim()).isEmpty()) return bytes;
+            if (auto xml=juce::AudioProcessor::getXmlFromBinary(snapshot.getData(),(int)snapshot.getSize())) {
+                auto tree=juce::ValueTree::fromXml(*xml);
+                tree.setProperty("presetName",name.trim(),nullptr);
+                tree.setProperty("presetFolder",folder.isEmpty()?juce::String("User"):"User/"+folder,nullptr);
+                if(auto saved=tree.createXml())juce::AudioProcessor::copyXmlToBinary(*saved,bytes);
+            }
+            return bytes;
+        });
+}
+void ShiftyEditor::completeSaveFlow() {
+    const auto reason=juce::String::fromUTF8(saveFlow.reason.c_str());
+    presetNameEditor.setTooltip(reason);presetFolderEditor.setTooltip(reason);
+    if(saveFlow.stage==vfd::ui::SaveStage::saved) {
+        const auto name=juce::String::fromUTF8(saveFlow.savedName.c_str());
+        const auto folder=presetFolderEditor.getText().trim();
+        plugin.completePresetSave(name,folder);
+        loadedSoundSignature=soundSignature(); savingPreset=false;
+        presetFilter=PresetFilter::user; presetFolderFilter=folder;
+        presetSearch.setText({},false);refreshPresetList();syncLoadedPreset();
+        toast="Saved";toastUntil=vfd::ui::monotonicMs()+1800;
+        updatePage();if(isShowing())grabKeyboardFocus();
+    }
+    repaint();
+}
+void ShiftyEditor::chooseSaveCollisionForTesting(vfd::ui::CollisionChoice choice) {
+    saveFlow.choose(choice,saveBackend()); completeSaveFlow();
+}
+
+juce::String ShiftyEditor::emptyPresetMessageForTesting() const {
+    if(!presetItems.empty())return {};
+    if(presetFilter==PresetFilter::user && presetSearch.getText().trim().isEmpty())
+        return "No saved presets yet. Use SAVE.";
+    return "No presets match. Clear the search or choose ALL FOLDERS.";
+}
+
+void ShiftyEditor::mouseMove(const juce::MouseEvent& e) {
+    const auto p=designPoint(e.position);
+    if(page==Page::presets && p.y>=presetListTop && p.y<presetListBottom) {
+        const int index=firstPreset+(int)((p.y-presetListTop)/presetRowHeight);
+        if(juce::isPositiveAndBelow(index,(int)presetItems.size())) {
+            const auto& item=presetItems[(size_t)index];setTooltip(vfd::ui::presetTooltip(item.name,item.folder));return;
+        }
+    }
+    setTooltip({});
+}
+
+void ShiftyEditor::addPaintedKeys() {
+    const auto add=[this](const juce::String& name,juce::Rectangle<float> art,std::function<void()> action,std::function<bool()> visible,bool menu=false) {
+        auto b=std::make_unique<InvisibleAction>();b->setName(name);b->setTooltip(name);
+        if(menu)vfd::ui::openMenuOnPress(*b);
+        b->onClick=[keepLook=menuLook, safe=juce::Component::SafePointer<ShiftyEditor>(this),action,menu] {
+            if(!safe || safe->savingPreset)return;
+            safe->idlePolicy.userInput(vfd::ui::monotonicMs());
+            if(menu)juce::MessageManager::callAsync([safe,action]{if(safe)action();});else action();
+            safe->updatePage();safe->repaint();
+        };
+        if(name.startsWith("Engine "))b->onContextMenu=[this]{showEngineLockMenu();};
+        else if(name.startsWith("Drive model "))b->onContextMenu=[this]{showParameterLockMenu("driveModel",this);};
+        else if(name.startsWith("Voice "))b->onContextMenu=[this]{showParameterLockMenu("voiceSet",this);};
+        addAndMakeVisible(*b);paintedKeys.push_back({art,std::move(b),std::move(visible)});
+    };
+    const char* pages[]{"SOUND","VOICE","DRIVE","MOTION","PRESETS"};
+    for(int i=0;i<5;++i)add(pages[i],pageTabs[i],[this,i]{page=static_cast<Page>(i);},[]{return true;});
+    for(int i=0;i<3;++i)add(juce::String("Motion tab ")+juce::String(i),motionTabBounds.withWidth(110).translated(i*110,0),
+        [this,i]{motionTab=static_cast<MotionTab>(i);},[this]{return page==Page::motion;});
+    for(int i=0;i<3;++i)add(juce::String("Engine ")+engineName(i==0?EngineMode::talk:i==1?EngineMode::mouth:EngineMode::classic),
+        engineSelectorBounds.withWidth(engineSelectorBounds.getWidth()/3).translated(i*engineSelectorBounds.getWidth()/3,0),
+        [this,i]{plugin.setEngine(i==0?EngineMode::talk:i==1?EngineMode::mouth:EngineMode::classic,plugin.classicLowLatency());},
+        [this]{return page==Page::sound && plugin.engineMode()!=EngineMode::original;});
+    add("Engine upgrade",engineSelectorBounds,[this]{plugin.useLatestSound();},[this]{return page==Page::sound && plugin.engineMode()==EngineMode::original;});
+    for(int i=0;i<4;++i)add(juce::String("Drive model ")+driveModelNames[i],driveModelBounds.withWidth(driveModelBounds.getWidth()/4).translated(i*driveModelBounds.getWidth()/4,0),
+        [this,i]{setParameter("driveModel",(float)i);},[this]{return page==Page::drive && plugin.engineMode()!=EngineMode::original;});
+    for(int i=0;i<3;++i)for(bool mouth:{false,true}) {
+        const auto area=mouth?mouthVoiceSetBounds:voiceSetBounds;
+        add(juce::String("Voice ")+juce::String(i),area.withWidth(100).translated(i*100,0),[this,i]{setParameter("voiceSet",(float)i);},
+            [this,mouth]{return page==Page::voice && plugin.engineMode()==(mouth?EngineMode::mouth:EngineMode::talk);});
+    }
+    add("Low latency",lowLatencyBounds,[this]{plugin.setEngine(EngineMode::classic,!plugin.classicLowLatency());},[this]{return page==Page::voice && plugin.engineMode()==EngineMode::classic;});
+    add("LFO shape",lfoCells[0],[this]{showShapeMenu();},[this]{return page==Page::motion && motionTab==MotionTab::lfo;},true);
+    add("LFO rate",lfoCells[1],[this]{showRateMenu();},[this]{return page==Page::motion && motionTab==MotionTab::lfo && isOn("motionSync");},true);
+    add("Motion target",lfoCells[4],[this]{showTargetMenu();},[this]{return page==Page::motion && motionTab==MotionTab::lfo && plugin.engineMode()==EngineMode::talk;},true);
+    for(int i=1;i<=2;++i)add(i==1?"YOI from":"YOI to",yoiCells[i],[this,i]{showVowelMenu(i==1?"yoiFrom":"yoiTo");},
+        [this]{return page==Page::motion && motionTab==MotionTab::yoi && plugin.engineMode()!=EngineMode::original;},true);
+    add("All folders",folderChipBounds,[this]{showFolderMenu();},[this]{return page==Page::presets;},true);
+    for(int row=0;row<4;++row)add("Row favourite "+juce::String(row),{890,presetListTop+row*presetRowHeight,42,presetRowHeight},
+        [this,row]{const int i=firstPreset+row;if(juce::isPositiveAndBelow(i,(int)presetItems.size())) {
+            const auto& item=presetItems[(size_t)i];toggleFavorite(item.folder,item.name);updateFavoriteButton();selectedPreset=i;
+        }},[this,row]{return page==Page::presets && firstPreset+row<(int)presetItems.size();});
+    for(int i=0;i<3;++i)add(i==0?"Factory presets":i==1?"User presets":"Favourite presets",presetFilterBounds[i],
+        [this,i]{presetFilter=static_cast<PresetFilter>(i);presetFolderFilter={};refreshPresetList();},[this]{return page==Page::presets;});
 }
 
 void ShiftyEditor::beginPresetSave() {
-    savingPreset = true;
-    presetNameEditor.setText(plugin.currentPresetName(), juce::dontSendNotification);
-    const auto folder = plugin.currentPresetFolder();
-    presetFolderEditor.setText(folder.startsWith("User/") ? folder.fromFirstOccurrenceOf("User/", false, false) : juce::String(),
-                               juce::dontSendNotification);
-    updatePage();
-    presetNameEditor.grabKeyboardFocus();
-    presetNameEditor.selectAll();
-    repaint();
+    if(savingPreset){finishPresetSave();return;}
+    savingPreset=true;page=Page::presets;saveFlow={};
+    plugin.getStateInformation(pendingSaveState);
+    presetNameEditor.setText(plugin.currentPresetName(),false);
+    const auto folder=plugin.currentPresetFolder();
+    presetFolderEditor.setText(folder.startsWith("User/")?folder.substring(5):juce::String(),false);
+    updatePage();presetNameEditor.grabKeyboardFocus();presetNameEditor.selectAll();repaint();
 }
-
 void ShiftyEditor::finishPresetSave() {
-    const auto name = presetNameEditor.getText().trim();
-    if (name.isEmpty()) return;
-    const auto folder = cleanFolderName(presetFolderEditor.getText());
-    plugin.saveUserPreset(name, folder);
-    savingPreset = false;
-    presetFilter = PresetFilter::user;
-    presetFolderFilter = folder;
-    presetSearch.setText({}, juce::dontSendNotification);
-    refreshPresetList();
-    const auto legal = juce::File::createLegalFileName(name);
-    for (int i = 0; i < static_cast<int>(presetItems.size()); ++i)
-        if (presetItems[static_cast<size_t>(i)].file.getFileNameWithoutExtension() == legal) {
-            selectedPreset = i;
-            firstPreset = std::max(0, i - 3);
-            break;
-        }
-    updatePage();
-    repaint();
+    if(!savingPreset || saveFlow.stage==vfd::ui::SaveStage::collision)return;
+    saveFlow.name=presetNameEditor.getText().trim().toStdString();saveFlow.submit(saveBackend());
+    if(saveFlow.stage==vfd::ui::SaveStage::collision) {
+        juce::PopupMenu menu;menu.setLookAndFeel(menuLook.get());
+        menu.addItem(1,"Replace");menu.addItem(2,"Save a copy");menu.addItem(3,"Cancel");
+        menu.showMenuAsync(vfd::ui::menuOptions(presetNameEditor).withInitiallySelectedItem(2),
+            [keepLook=menuLook, safe=juce::Component::SafePointer<ShiftyEditor>(this)](int result){
+                if(!safe || !safe->savingPreset)return;
+                safe->saveFlow.choose(result==1?vfd::ui::CollisionChoice::replace:result==2?vfd::ui::CollisionChoice::copy:vfd::ui::CollisionChoice::cancel,safe->saveBackend());
+                safe->completeSaveFlow();
+            });
+    }
+    completeSaveFlow();
 }
 
 juce::PopupMenu::Options ShiftyEditor::menuOptions(const juce::String& anchor) {
@@ -2183,13 +2485,14 @@ juce::PopupMenu::Options ShiftyEditor::menuOptions(const juce::String& anchor) {
 
 void ShiftyEditor::showShapeMenu() {
     juce::PopupMenu menu;
+    menu.setLookAndFeel(menuLook.get());
     const char* names[] = {"Sine", "Triangle", "Ramp Up", "Ramp Down"};
     for (int i = 0; i < 4; ++i)
         menu.addItem(i + 1, names[i], true, juce::roundToInt(valueOf("motionShape")) == i);
     menu.addSeparator();
     menu.addItem(100, "Lock (RANDOM and presets leave it alone)", true, plugin.isParameterLocked("motionShape"));
     menu.showMenuAsync(menuOptions("shape"),
-        [safe = juce::Component::SafePointer<ShiftyEditor>(this)](int result) {
+        [keepLook = menuLook, safe = juce::Component::SafePointer<ShiftyEditor>(this)](int result) {
             if (safe == nullptr) return;
             if (result == 100) safe->plugin.setParameterLocked("motionShape",
                 !safe->plugin.isParameterLocked("motionShape"));
@@ -2200,13 +2503,14 @@ void ShiftyEditor::showShapeMenu() {
 
 void ShiftyEditor::showRateMenu() {
     juce::PopupMenu menu;
+    menu.setLookAndFeel(menuLook.get());
     const char* names[] = {"1/16", "1/8", "1/4", "1/2", "1 Bar"};
     for (int i = 0; i < 5; ++i)
         menu.addItem(i + 1, names[i], true, juce::roundToInt(valueOf("motionRate")) == i);
     menu.addSeparator();
     menu.addItem(100, "Lock (RANDOM and presets leave it alone)", true, plugin.isParameterLocked("motionRate"));
     menu.showMenuAsync(menuOptions("rate"),
-        [safe = juce::Component::SafePointer<ShiftyEditor>(this)](int result) {
+        [keepLook = menuLook, safe = juce::Component::SafePointer<ShiftyEditor>(this)](int result) {
             if (safe == nullptr) return;
             if (result == 100) safe->plugin.setParameterLocked("motionRate",
                 !safe->plugin.isParameterLocked("motionRate"));
@@ -2217,13 +2521,14 @@ void ShiftyEditor::showRateMenu() {
 
 void ShiftyEditor::showTargetMenu() {
     juce::PopupMenu menu;
+    menu.setLookAndFeel(menuLook.get());
     const char* names[] = {"Shift (formant size)", "Vowel", "Shift and vowel"};
     for (int i = 0; i < 3; ++i)
         menu.addItem(i + 1, names[i], true, juce::roundToInt(valueOf("motionTarget")) == i);
     menu.addSeparator();
     menu.addItem(100, "Lock (RANDOM and presets leave it alone)", true, plugin.isParameterLocked("motionTarget"));
     menu.showMenuAsync(menuOptions("target"),
-        [safe = juce::Component::SafePointer<ShiftyEditor>(this)](int result) {
+        [keepLook = menuLook, safe = juce::Component::SafePointer<ShiftyEditor>(this)](int result) {
             if (safe == nullptr) return;
             if (result == 100) safe->plugin.setParameterLocked("motionTarget", !safe->plugin.isParameterLocked("motionTarget"));
             else if (result > 0) safe->setParameter("motionTarget", result - 1.0f);
@@ -2233,12 +2538,13 @@ void ShiftyEditor::showTargetMenu() {
 
 void ShiftyEditor::showVowelMenu(const char* id) {
     juce::PopupMenu menu;
+    menu.setLookAndFeel(menuLook.get());
     for (int i = 0; i < 5; ++i)
         menu.addItem(i + 1, vowelName(i), true, juce::roundToInt(valueOf(id)) == i);
     menu.addSeparator();
     menu.addItem(100, "Lock (RANDOM and presets leave it alone)", true, plugin.isParameterLocked(id));
     menu.showMenuAsync(menuOptions(id),
-        [safe = juce::Component::SafePointer<ShiftyEditor>(this), parameterId = juce::String(id)](int result) {
+        [keepLook = menuLook, safe = juce::Component::SafePointer<ShiftyEditor>(this), parameterId = juce::String(id)](int result) {
             if (safe == nullptr) return;
             if (result == 100) safe->plugin.setParameterLocked(parameterId, !safe->plugin.isParameterLocked(parameterId));
             else if (result > 0) safe->setParameter(parameterId.toRawUTF8(), result - 1.0f);
@@ -2248,6 +2554,7 @@ void ShiftyEditor::showVowelMenu(const char* id) {
 
 void ShiftyEditor::showFolderMenu() {
     juce::PopupMenu menu;
+    menu.setLookAndFeel(menuLook.get());
     juce::StringArray folders;
     if (presetFilter != PresetFilter::user)
         folders.addArray(factoryFolders());
@@ -2257,23 +2564,24 @@ void ShiftyEditor::showFolderMenu() {
     for (int i = 0; i < folders.size(); ++i)
         menu.addItem(i + 2, folders[i], true, presetFolderFilter == folders[i]);
     menu.showMenuAsync(menuOptions("folder"),
-        [safe = juce::Component::SafePointer<ShiftyEditor>(this), folders](int result) {
+        [keepLook = menuLook, safe = juce::Component::SafePointer<ShiftyEditor>(this), folders](int result) {
             if (safe == nullptr || result <= 0) return;
             safe->presetFolderFilter = result == 1 ? juce::String() : folders[result - 2];
             safe->refreshPresetList();
-            safe->repaint();
+            safe->updatePage();safe->repaint();
         });
 }
 
 void ShiftyEditor::showSaveFolderMenu() {
     juce::PopupMenu menu;
+    menu.setLookAndFeel(menuLook.get());
     const auto folders = plugin.userPresetFolders();
     menu.addItem(1, "No folder (top level)");
     for (int i = 0; i < folders.size(); ++i) menu.addItem(i + 2, folders[i]);
     menu.addSeparator();
     menu.addItem(1000, "New folder: type its name in the folder field", false, false);
     menu.showMenuAsync(menuOptions("saveFolder"),
-        [safe = juce::Component::SafePointer<ShiftyEditor>(this), folders](int result) {
+        [keepLook = menuLook, safe = juce::Component::SafePointer<ShiftyEditor>(this), folders](int result) {
             if (safe == nullptr || result <= 0 || result >= 1000) return;
             safe->presetFolderEditor.setText(result == 1 ? juce::String() : folders[result - 2], juce::dontSendNotification);
             safe->repaint();
@@ -2282,22 +2590,18 @@ void ShiftyEditor::showSaveFolderMenu() {
 
 juce::PopupMenu ShiftyEditor::createSizeMenu() const {
     juce::PopupMenu menu;
+    menu.setLookAndFeel(menuLook.get());
     juce::Rectangle<int> userArea;
     const auto& displays = juce::Desktop::getInstance().getDisplays();
     if (const auto* display = isShowing() ? displays.getDisplayForRect(getScreenBounds()) : displays.getPrimaryDisplay())
         userArea = display->userBounds.toNearestInt();
-    const auto fitting = sizesFitting(userArea);
     menu.addSectionHeader("Size");
-    for (size_t i = 0; i < sizeChoices.size(); ++i) {
-        const double scale = sizeChoices[i];
-        const bool fits = std::find(fitting.begin(), fitting.end(), scale) != fitting.end();
-        const bool current = std::abs(getWidth() - sizeFor(scale).x) <= 1;
-        menu.addItem(static_cast<int>(i) + 1, juce::String(juce::roundToInt(scale * 100.0)) + "%", fits, current);
-    }
+    vfd::ui::addSizeMenuItems(menu,sizeFor(1.0),userArea,juce::roundToInt(100.0*getWidth()/baseWidth));
     return menu;
 }
 
 void ShiftyEditor::applyScale(double scale) {
+    idlePolicy.userInput(vfd::ui::monotonicMs());
     const auto size = sizeFor(scale);
     setSize(size.x, size.y);
     plugin.setEditorScale(scale);
@@ -2305,18 +2609,23 @@ void ShiftyEditor::applyScale(double scale) {
 
 void ShiftyEditor::showSizeMenu() {
     createSizeMenu().showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withMousePosition(),
-        [safe = juce::Component::SafePointer<ShiftyEditor>(this)](int result) {
+        [keepLook = menuLook, safe = juce::Component::SafePointer<ShiftyEditor>(this)](int result) {
             if (safe == nullptr || result <= 0) return;
-            safe->applyScale(sizeChoices[static_cast<size_t>(result - 1)]);
+            if(result==1000) {
+                const auto* d=juce::Desktop::getInstance().getDisplays().getDisplayForRect(safe->getScreenBounds());
+                if(d) {const int fit=vfd::ui::largestFittingSize(sizeFor(1.0),d->userBounds.toNearestInt());if(fit>0)safe->applyScale(fit/100.0);}
+            } else if(result==90 || result==100 || result==125 || result==150)safe->applyScale(result/100.0);
         });
 }
 
 void ShiftyEditor::showParameterLockMenu(const juce::String& id, juce::Component* target) {
     juce::PopupMenu menu;
+    menu.setLookAndFeel(menuLook.get());
     if (auto* parameter = plugin.parameters().getParameter(id))
         menu.addSectionHeader(parameter->getName(80));
     menu.addItem(1, "Lock (RANDOM and presets leave it alone)", true, plugin.isParameterLocked(id));
     menu.addItem(2, "All randomization locks...");
+    menu.addItem(3, "Reset to default");
     if (id == "drive") {
         // The DRIVE knob also offers its model, so it can be changed from any page.
         menu.addSectionHeader("Drive model");
@@ -2325,10 +2634,11 @@ void ShiftyEditor::showParameterLockMenu(const juce::String& id, juce::Component
             menu.addItem(10 + m, driveModelMenuNames[m], true, model == m);
     }
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(target).withMousePosition(),
-        [safe = juce::Component::SafePointer<ShiftyEditor>(this), id](int result) {
+        [keepLook = menuLook, safe = juce::Component::SafePointer<ShiftyEditor>(this), id](int result) {
             if (safe == nullptr) return;
             if (result == 1) safe->plugin.setParameterLocked(id, !safe->plugin.isParameterLocked(id));
             else if (result == 2) safe->showLocksMenu();
+            else if (result == 3) { if (auto* p = safe->plugin.parameters().getParameter(id)) safe->setParameter(id.toRawUTF8(), p->convertFrom0to1(p->getDefaultValue())); }
             else if (result >= 10 && result < 10 + shifty::driveModelCount) safe->setParameter("driveModel", static_cast<float>(result - 10));
             safe->repaint();
         });
@@ -2336,11 +2646,12 @@ void ShiftyEditor::showParameterLockMenu(const juce::String& id, juce::Component
 
 void ShiftyEditor::showEngineLockMenu() {
     juce::PopupMenu menu;
+    menu.setLookAndFeel(menuLook.get());
     menu.addSectionHeader("Engine");
     menu.addItem(1, "Lock (RANDOM and presets leave it alone)", true, plugin.isParameterLocked(ShiftyProcessor::engineLockId));
     menu.addItem(2, "All randomization locks...");
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withMousePosition(),
-        [safe = juce::Component::SafePointer<ShiftyEditor>(this)](int result) {
+        [keepLook = menuLook, safe = juce::Component::SafePointer<ShiftyEditor>(this)](int result) {
             if (safe == nullptr) return;
             const auto* id = ShiftyProcessor::engineLockId;
             if (result == 1) safe->plugin.setParameterLocked(id, !safe->plugin.isParameterLocked(id));
@@ -2352,6 +2663,7 @@ void ShiftyEditor::showEngineLockMenu() {
 void ShiftyEditor::showLocksMenu() {
     // Two columns, grouped like the device, so every lock is one click away and the menu fits above LOCKS.
     juce::PopupMenu menu;
+    menu.setLookAndFeel(menuLook.get());
     auto ids = ShiftyProcessor::randomizableParameterIds();
     ids.insert(0, ShiftyProcessor::engineLockId);
     const auto add = [&](const char* id) {
@@ -2377,7 +2689,7 @@ void ShiftyEditor::showLocksMenu() {
     menu.addItem(1002, "Unlock all");
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(locksButton.get())
                           .withMinimumWidth(260),
-        [safe = juce::Component::SafePointer<ShiftyEditor>(this), ids](int result) {
+        [keepLook = menuLook, safe = juce::Component::SafePointer<ShiftyEditor>(this), ids](int result) {
             if (safe == nullptr) return;
             if (result > 0 && result <= ids.size()) {
                 const auto& id = ids[result - 1];
@@ -2391,7 +2703,9 @@ void ShiftyEditor::showLocksMenu() {
 }
 
 void ShiftyEditor::mouseDown(const juce::MouseEvent& e) {
+    idlePolicy.userInput(vfd::ui::monotonicMs());
     const auto p = designPoint(e.position);
+    if (savingPreset) { if (saveFolderPickBounds.contains(p)) showSaveFolderMenu(); return; }
     // Right click on the engine selector: its randomization lock. Anywhere
     // else on the shell a control does not claim: editor size.
     if (e.mods.isPopupMenu()) {
@@ -2413,7 +2727,7 @@ void ShiftyEditor::mouseDown(const juce::MouseEvent& e) {
         // (The star beside the preset name is favoriteButton.)
         if (engineSelectorBounds.contains(p)) {
             if (engine == EngineMode::original) {
-                if (p.x >= engineSelectorBounds.getX() + 220.0f) plugin.useLatestSound();
+                plugin.useLatestSound();
             } else {
                 const int segment = juce::jlimit(0, 2, static_cast<int>((p.x - engineSelectorBounds.getX()) / (engineSelectorBounds.getWidth() / 3.0f)));
                 plugin.setEngine(segment == 0 ? EngineMode::talk : segment == 1 ? EngineMode::mouth : EngineMode::classic,
@@ -2470,14 +2784,15 @@ void ShiftyEditor::mouseDown(const juce::MouseEvent& e) {
         }
         if (folderChipBounds.contains(p)) {
             showFolderMenu();
-        } else if (p.y >= 251.0f && p.y < 294.0f && p.x >= 185.0f && p.x < 578.0f) {
-            presetFilter = p.x < 333.0f ? PresetFilter::factory :
-                           p.x < 460.0f ? PresetFilter::user : PresetFilter::favorites;
+        } else if (presetFilterBounds[0].contains(p) || presetFilterBounds[1].contains(p)
+                   || presetFilterBounds[2].contains(p)) {
+            presetFilter = presetFilterBounds[0].contains(p) ? PresetFilter::factory :
+                           presetFilterBounds[1].contains(p) ? PresetFilter::user : PresetFilter::favorites;
             presetFolderFilter = {};
             refreshPresetList();
             repaint();
-        } else if (p.y >= 302.0f && p.y < 442.0f && p.x >= 183.0f && p.x < 933.0f) {
-            const int index = firstPreset + static_cast<int>((p.y - 302.0f) / 35.0f);
+        } else if (p.y >= presetListTop && p.y < presetListBottom && p.x >= 183.0f && p.x < 933.0f) {
+            const int index = firstPreset + static_cast<int>((p.y - presetListTop) / presetRowHeight);
             if (index >= 0 && index < static_cast<int>(presetItems.size())) {
                 if (p.x >= 895.0f) {
                     // The star column toggles a favorite.
@@ -2497,8 +2812,8 @@ void ShiftyEditor::mouseDown(const juce::MouseEvent& e) {
 void ShiftyEditor::mouseDoubleClick(const juce::MouseEvent& e) {
     if (page != Page::presets || savingPreset) return;
     const auto p = designPoint(e.position);
-    if (p.y >= 302.0f && p.y < 442.0f && p.x >= 183.0f && p.x < 895.0f) {
-        const int index = firstPreset + static_cast<int>((p.y - 302.0f) / 35.0f);
+    if (p.y >= presetListTop && p.y < presetListBottom && p.x >= 183.0f && p.x < 895.0f) {
+        const int index = firstPreset + static_cast<int>((p.y - presetListTop) / presetRowHeight);
         if (index >= 0 && index < static_cast<int>(presetItems.size())) {
             selectedPreset = index;
             loadSelectedPreset();
@@ -2509,13 +2824,13 @@ void ShiftyEditor::mouseDoubleClick(const juce::MouseEvent& e) {
 void ShiftyEditor::mouseWheelMove(const juce::MouseEvent& e,
                                    const juce::MouseWheelDetails& wheel) {
     const auto p = designPoint(e.position);
-    if (page == Page::presets && !savingPreset && p.y >= 300.0f && p.y <= 442.0f) {
+    if (page == Page::presets && !savingPreset && p.y >= presetListTop && p.y <= presetListBottom) {
         // Scroll by the wheel's own distance. Sideways swipes leave the list alone. A trackpad (smooth
         // deltas, momentum included) moves the rows with the fingers: JUCE's macOS deltas are 0.5 / 256 per
         // pixel. A wheel notch moves at least one row, more for a fast spin (14 rows per unit, as JUCE's
         // own lists: three on Windows and Linux).
-        if (wheel.deltaY == 0.0f) return;
-        const float rowPixels = juce::jmax(1.0f, 35.0f * static_cast<float>(getHeight()) / editorHeight);
+        if (wheel.deltaY == 0.0f || std::abs(wheel.deltaX)>=std::abs(wheel.deltaY)) return;
+        const float rowPixels = juce::jmax(1.0f, 42.0f * static_cast<float>(getHeight()) / editorHeight);
         const float rows = wheel.isSmooth ? -wheel.deltaY * 512.0f / rowPixels
                                           : (wheel.deltaY < 0.0f ? 1.0f : -1.0f)
                                                 * juce::jmax(1.0f, std::round(std::abs(wheel.deltaY) * 14.0f));

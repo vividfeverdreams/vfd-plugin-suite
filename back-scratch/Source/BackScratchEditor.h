@@ -5,6 +5,8 @@
 #include "BackScratchProcessor.h"
 #include "PatternEditing.h"
 #include "VfdHostKeys.h"
+#include "VfdUiKit.h"
+#include "AuditUiPolicy.h"
 
 namespace vfd { class InfoButton; class InfoOverlay; }
 
@@ -60,13 +62,14 @@ public:
     // or the preset's folder. Public so tests can show the longest messages.
     void showStatus(const juce::String& text, bool error = false);
     juce::String statusText() const { return statusLine; }
-    // Status lines are 15 units tall and never narrower than 90%: text that
-    // does not fit one line wraps onto two balanced lines in a taller box.
-    static constexpr float statusFontHeight = 15.0f, statusMinimumScale = 0.9f;
+    // Status copy wraps at a fixed readable size, dropping trailing words if needed.
+    // The full error remains available on hover.
+    static constexpr float statusFontHeight = 15.0f, statusMinimumScale = 1.0f;
     static juce::Rectangle<float> statusBounds(bool performPage, bool twoLines) noexcept;
     static juce::StringArray statusLayout(const juce::Font&, const juce::String&, bool performPage);
 
 private:
+    friend struct AuditUiProbe;
     void timerCallback() override;
     void activate(Control);
     bool isControlVisible(Control) const noexcept;
@@ -74,6 +77,7 @@ private:
     void chooseDrawMode();
     void chooseScratchShape();
     void chooseChoice(Control);
+    void choosePhraseLock();
     void closeEditMenu();
     void showEditMenu(juce::PopupMenu&, Control, std::function<void(int)>);
     void choosePresetFile(bool save);
@@ -110,28 +114,24 @@ private:
     // Horizontal bar controls on the PERFORM page.
     struct Bar { const char* id; float low, high, reset; };
     static std::optional<Bar> barFor(Control) noexcept;
-    void dragBar(Control, juce::Point<float>);
+    void dragBar(Control, juce::Point<float>, bool shift);
+    void drawNumber(juce::Graphics&, const juce::String&, juce::Rectangle<float>, float, juce::Colour,
+                    juce::Justification = juce::Justification::centred) const;
+    void repaintDesign(juce::Rectangle<float>);
 
-    class DurationKnob final : public juce::Slider {
+    class DurationKnob final : public vfd::ui::FineSlider {
     public:
+        DurationKnob() { pixelsForFullRange = 168.0; }
+        std::function<void()> onContext;
         void mouseDown(const juce::MouseEvent& e) override {
-            if (!e.mods.isLeftButtonDown()) return;
-            dragStart.emplace(e);
-            setMouseDragSensitivity(e.mods.isShiftDown() ? 672 : 168);
-            juce::Slider::mouseDown(e);
-        }
-        void mouseUp(const juce::MouseEvent& e) override {
-            juce::Slider::mouseUp(e);
-            dragStart.reset();
+            if (e.mods.isPopupMenu()) { if (onContext) onContext(); return; }
+            vfd::ui::FineSlider::mouseDown(e);
         }
         void finishDrag() {
-            if (!dragStart) return;
-            const auto event = *dragStart;
-            dragStart.reset();
-            juce::Slider::mouseUp(event);
+            const auto t = juce::Time::getCurrentTime();
+            mouseUp(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), {}, {},
+                1, 0, 0, 0, 0, this, this, t, {}, t, 1, false));
         }
-    private:
-        std::optional<juce::MouseEvent> dragStart;
     };
 
     void paintEnclosure(juce::Graphics&);
@@ -143,7 +143,7 @@ private:
     juce::Typeface::Ptr regularTypeface, italicTypeface;
     std::unique_ptr<juce::LookAndFeel> knobLookAndFeel;
     DurationKnob durationKnob;
-    juce::TooltipWindow tooltipWindow {this, 700};
+    std::unique_ptr<vfd::ui::Tooltips> tooltipWindow;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> durationAttachment;
     std::unique_ptr<juce::FileChooser> fileChooser;
     std::unique_ptr<vfd::InfoButton> infoButton;
@@ -169,6 +169,7 @@ private:
     juce::String userPresetShownAs;
     juce::Random presetRandom;
     juce::Component::SafePointer<juce::Component> editMenu;
+    juce::Component::SafePointer<juce::DialogWindow> saveWindow;
     unsigned menuGeneration = 0;
     juce::Point<float> graphHover;
     int eraseCell = 0;
@@ -177,7 +178,11 @@ private:
     double editDelayRange = 1.0;
     bool graphHovered = false;
     float flash = 0.0f;
-    int blink = 0;
+    std::uint64_t flashStarted = 0, lastTickMs = 0, displaySignature = 0, controlSignature = 0;
+    float lastMarkerPhase = -1.0f;
+    std::array<float, 2> meterLevels {};
+    vfd::ui::FineDrag barDrag;
+    vfd::ui::IdlePolicy idlePolicy;
     // Last member: built after the controls, gone before them. Plain arrows
     // step presets exactly as the previous / next keys do.
     vfd::HostKeys hostKeys {*this, [this](int step) { stepPresetFromKeys(step); }};

@@ -3,6 +3,7 @@
 #include "Dsp/HarvestEngine.h"
 #include <atomic>
 #include <map>
+#include "VfdUiLogic.h"
 
 class EnergyHarvesterProcessor final : public juce::AudioProcessor {
 public:
@@ -31,6 +32,7 @@ public:
     juce::AudioProcessorValueTreeState apvts;
     std::atomic<int> visualState{0}; std::atomic<float> visualProgress{0}, latchedTime{800}, desiredTimeMs{800}, hostBpm{120};
     std::atomic<bool> hasHostTempo{false};
+    vfd::ui::AudioActivity audioActivity; // display telemetry only; never serialized
     std::atomic<bool> visualGate{false}, visualBypass{false}, reducedMotion{false};
     std::atomic<int> uiScale{100}; std::atomic<uint64_t> launchCount{0}, queuePoints{0};
     // Animation feeds (audio thread writes once per block, relaxed). visualLevel holds the largest output

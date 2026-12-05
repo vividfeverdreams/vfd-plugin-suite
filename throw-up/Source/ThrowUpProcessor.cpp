@@ -1,6 +1,7 @@
 #include "ThrowUpProcessor.h"
 #include "ThrowUpEditor.h"
 #include "Presets.h"
+#include "VfdPresetFiles.h"
 #include <cmath>
 #include <optional>
 
@@ -166,6 +167,7 @@ throwup::Settings ThrowUpProcessor::readSettings(int numSamples)
         }
     }
     hostTempo.store(bpm, std::memory_order_relaxed);
+    audioActivity.playing.store(playing, std::memory_order_relaxed);
 
     throwup::Settings s;
     s.mix = THROWUP_RAW("mix"); s.size = THROWUP_RAW("size"); s.decay = THROWUP_RAW("decay");
@@ -314,7 +316,9 @@ void ThrowUpProcessor::process(juce::AudioBuffer<float>& audio, juce::MidiBuffer
     engine.process(main.getArrayOfWritePointers(), juce::jmin(2, main.getNumChannels()), numSamples,
                    sidechainChannels > 0 ? sidechain : nullptr, sidechainChannels);
     triggerLevel.store(engine.getTriggerLevel(), std::memory_order_relaxed);
-    raisePeak(outputLevel, main.getMagnitude(0, numSamples));
+    const float displayPeak = main.getMagnitude(0, numSamples);
+    raisePeak(outputLevel, displayPeak);
+    audioActivity.observe(displayPeak, audioActivity.playing.load(std::memory_order_relaxed), vfd::ui::monotonicMs());
 }
 
 void ThrowUpProcessor::applyPendingRoom()
@@ -409,17 +413,17 @@ juce::File ThrowUpProcessor::userPresetRoot()
 
 void ThrowUpProcessor::setUserPresetRootForTesting(const juce::File& root) { userPresetRootOverride() = root; }
 
-juce::File ThrowUpProcessor::saveUserPreset(const juce::String& folder, const juce::String& name)
+juce::File ThrowUpProcessor::userPresetFile(const juce::String& folder, const juce::String& name)
 {
     const auto cleanName = juce::File::createLegalFileName(name.trim());
     const auto cleanFolder = juce::File::createLegalFileName(folder.trim());
     if (cleanName.isEmpty()) return {};
-    auto directory = cleanFolder.isEmpty() ? userPresetRoot() : userPresetRoot().getChildFile(cleanFolder);
-    if (!directory.createDirectory()) return {};
-    // Never replace an existing preset: find the first free name.
-    auto file = directory.getChildFile(cleanName + ".throwup");
-    for (int n = 2; file.exists(); ++n)
-        file = directory.getChildFile(cleanName + " " + juce::String(n) + ".throwup");
+    return (cleanFolder.isEmpty() ? userPresetRoot() : userPresetRoot().getChildFile(cleanFolder))
+        .getChildFile(cleanName + ".throwup");
+}
+
+juce::MemoryBlock ThrowUpProcessor::userPresetBytes(const juce::String& name) const
+{
     juce::XmlElement xml(presetTag.toString());
     xml.setAttribute("name", name.trim());
     xml.setAttribute("schemaVersion", presetSchemaVersion);
@@ -429,12 +433,31 @@ juce::File ThrowUpProcessor::saveUserPreset(const juce::String& folder, const ju
         child->setAttribute("id", id);
         child->setAttribute("value", static_cast<double>(apvts.getRawParameterValue(id)->load()));
     }
-    if (!xml.writeTo(file)) return {};
+    juce::MemoryOutputStream stream;
+    xml.writeTo(stream);
+    return stream.getMemoryBlock();
+}
+
+void ThrowUpProcessor::userPresetSaved(const juce::String& name)
+{
     {
         const juce::ScopedLock lock(metadataLock);
         userPresetName = name.trim();
     }
     updateHostDisplay(juce::AudioProcessorListener::ChangeDetails().withNonParameterStateChanged(true));
+}
+
+juce::File ThrowUpProcessor::saveUserPreset(const juce::String& folder, const juce::String& name)
+{
+    auto candidate = name.trim();
+    auto file = userPresetFile(folder, candidate);
+    if (file == juce::File()) return {};
+    for (int n = 2; file.exists(); ++n) {
+        candidate = name.trim() + " " + juce::String(n);
+        file = userPresetFile(folder, candidate);
+    }
+    if (!vfd::ui::writePresetVerified(file, userPresetBytes(candidate), false).ok) return {};
+    userPresetSaved(candidate);
     return file;
 }
 

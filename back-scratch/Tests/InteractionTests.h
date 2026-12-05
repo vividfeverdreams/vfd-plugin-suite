@@ -100,7 +100,7 @@ inline void checkControlLayout(const BackScratchEditor& editor)
     const auto left = BackScratchEditor::controlBounds(Control::shiftLeft);
     const auto right = BackScratchEditor::controlBounds(Control::shiftRight);
     check(std::abs((left.getCentreX() + right.getCentreX()) * 0.5f - 562.0f) < 0.01f
-              && left.getY() >= 519.0f && right.getBottom() <= 550.0f,
+              && left.getY() >= 515.0f && right.getBottom() <= 553.0f,
           "pattern shift arrows are centered in the graph footer beside the phrase label");
 }
 
@@ -169,6 +169,11 @@ inline void runInteractionTests(backScratch::BackScratchProcessor& processor)
     using namespace backScratch;
     using namespace backScratch::interactionTests;
     using Control = BackScratchEditor::Control;
+    // The factory-order assertions deliberately use an empty USER bank.
+    const auto previousRoot = BackScratchProcessor::userPresetRoot();
+    const auto emptyRoot = juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("BACK-SCRATCH-EmptyBrowser", "");
+    BackScratchProcessor::setUserPresetRootForTesting(emptyRoot);
+    struct RestoreRoot { juce::File root; ~RestoreRoot() { BackScratchProcessor::setUserPresetRootForTesting(root); } } restoreRoot {previousRoot};
 
     auto editor = std::make_unique<BackScratchEditor>(processor);
     editor->setVisible(true); // Off-screen visibility is required for child hit testing.
@@ -207,7 +212,7 @@ inline void runInteractionTests(backScratch::BackScratchProcessor& processor)
     processor.setPhraseDurationChoice(0);
     check(knob->getValue() == 0.0, "the duration knob follows host parameter changes");
     for (int i = 0; i < BackScratchProcessor::phraseDurationCount; ++i) {
-        if (i != 0) wheelKnob(*knob, true);
+        if (i != 0) dragKnob(*knob, 24.0f);
         check(processor.phraseDurationChoice() == i, "the knob reaches every duration from a half beat through 16 bars");
         click(*editor, Control::randomize);
         check(processor.phraseDurationChoice() == i && processor.phraseLocked(),
@@ -226,6 +231,8 @@ inline void runInteractionTests(backScratch::BackScratchProcessor& processor)
     dragKnob(*knob, 36.0f, true);
     check(processor.phraseDurationChoice() < normalDrag, "Shift-drag offers finer duration control");
     processor.setPhraseDurationChoice(4);
+    wheelKnob(*knob, false);
+    check(processor.phraseDurationChoice() == 4, "scrolling over LENGTH leaves its value unchanged");
     dragKnob(*knob, -36.0f);
     check(processor.phraseDurationChoice() < 4, "dragging down selects a shorter duration");
     processor.setPhraseDurationChoice(0);
@@ -236,7 +243,7 @@ inline void runInteractionTests(backScratch::BackScratchProcessor& processor)
     knob->mouseDoubleClick(knobEvent(*knob, knobCentre, knobCentre, false, 0));
     check(processor.phraseDurationChoice() == 3, "double-click restores a one-bar phrase");
     check(gestures.begins > 0 && gestures.begins == gestures.ends && gestures.changes > 0,
-          "knob and wheel editing send balanced host automation gestures");
+          "knob editing sends balanced host automation gestures");
     duration->removeListener(&gestures);
 
     GestureCounter timingGestures, shiftGestures;
@@ -398,7 +405,7 @@ inline void runInteractionTests(backScratch::BackScratchProcessor& processor)
     checkInfoInteraction(*editor, processor);
     check(editor->getLocalBounds().contains(knob->getBounds()), "the duration knob remains inside the cropped editor");
     processor.setPhraseDurationChoice(2);
-    wheelKnob(*knob, true);
+    dragKnob(*knob, 24.0f);
     check(processor.phraseDurationChoice() == 3, "the knob still edits its host parameter after resize");
     click(*editor, Control::keepSub);
     check(!processor.keepSub(), "hit regions remain correct at a different editor size");

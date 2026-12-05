@@ -583,15 +583,15 @@ static void testUserGrooves()
     near (b.apvts.getRawParameterValue ("length")->load(), length, 0.05, "its length comes back");
     check (b.getGrooveInfo().user == "My Groove" && b.getGrooveInfo().presetIndex == -1, "a loaded USER groove knows its name");
 
-    // A different groove never replaces a saved one; the loaded USER groove updates its own file.
+    // A taken name defaults to a copy. Updating the loaded USER groove requires explicit Replace.
     b.rollNewGroove();
     check (b.saveUserGroove ("My Groove").wasOk() && b.getGrooveInfo().name == "My Groove 2", "a taken name gets a number");
     StutterProcessor reread;
     check (reread.loadUserGroove (file) && reread.getPattern() == saved, "the first groove is untouched");
     a.setCell (0, { Step::hit, false });
     check (a.getGrooveInfo().edited, "editing a USER groove marks it");
-    check (a.saveUserGroove ("my groove").wasOk() && StutterProcessor::userGrooveFiles().size() == 2 && ! a.getGrooveInfo().edited,
-           "saving the loaded USER groove under its own name updates it");
+    check (a.saveUserGroove ("my groove", true).wasOk() && StutterProcessor::userGrooveFiles().size() == 2 && ! a.getGrooveInfo().edited,
+           "explicit Replace updates the loaded USER groove");
     check (a.getGrooveInfo().user == "My Groove" && file.existsAsFile(), "an update keeps the groove's name");
     check (reread.loadUserGroove (file) && reread.getPattern() == a.getPattern(), "the update reached the file");
     check (a.saveUserGroove (" ... ").failed() && a.saveUserGroove ("").failed(), "an empty name is refused");
@@ -1523,8 +1523,13 @@ static void testNewBank()
     check (bad == 0, "HATS rolls: 8-16 steps, short, lightly swung, no sends", bad, 0);
 }
 
+#include "Compatibility20261117.h"
+#include "Audit20261117.h"
+
 int main (int argc, char** argv)
 {
+    if (argc > 2 && (juce::String (argv[1]) == "--capture-audit" || juce::String (argv[1]) == "--verify-audit"))
+        return auditCompat::run (juce::File (juce::String (argv[2])), juce::String (argv[1]) == "--capture-audit");
     if (argc > 2 && juce::String (argv[1]) == "--write-compat") return compat::writeFixtures (juce::File (juce::String (argv[2])));
     // Pure console: no GUI initialiser, MessageManager, NSApplication or editor.
     // APVTS copyState() flushes parameter values synchronously; its UI timer isn't needed here.
@@ -1546,6 +1551,7 @@ int main (int argc, char** argv)
     testNudge();
     testDottedTriplet();
     testNewBank();
+    testAudit20261117();
     check (juce::MessageManager::getInstanceWithoutCreating() == nullptr, "DSP/state tests never create a GUI/message runtime");
     std::printf ("%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

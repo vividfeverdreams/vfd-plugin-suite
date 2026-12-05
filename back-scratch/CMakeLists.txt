@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(BackScratch VERSION 0.11.5 LANGUAGES C CXX)
+project(BackScratch VERSION 0.11.6 LANGUAGES C CXX)
 
 if (APPLE)
     enable_language(OBJCXX)
@@ -106,3 +106,9 @@ target_link_libraries(BackScratchCompatHost PRIVATE
     juce::juce_recommended_config_flags)
 target_compile_definitions(BackScratchCompatHost PRIVATE
     JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_PLUGINHOST_VST3=1 JUCE_PLUGINHOST_AU=1)
+
+juce_add_console_app(BackScratchAuditCompatibility PRODUCT_NAME "BACK-SCRATCH Offline Compatibility")
+target_sources(BackScratchAuditCompatibility PRIVATE Tests/AuditCompatibility.cpp)
+target_include_directories(BackScratchAuditCompatibility PRIVATE Source ../shared)
+target_link_libraries(BackScratchAuditCompatibility PRIVATE BackScratch BackScratchAssets juce::juce_audio_utils)
+target_compile_definitions(BackScratchAuditCompatibility PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)

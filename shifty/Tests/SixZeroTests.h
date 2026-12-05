@@ -158,7 +158,8 @@ inline void checkOldStatesAndLocks(Checks& checks)
     checks.require(everyLock && valuesOf(allLocked) == before, "a 0.5.4 session with everything locked keeps RANDOM inert");
 
     // A 0.5.4 user preset loads SOFT and SMASH off too.
-    const juce::TemporaryFile fixture(".shifty");
+    const juce::TemporaryFile fixture(juce::File(__FILE__).getParentDirectory().getChildFile("scratch/sixzero.shifty"));
+    fixture.getFile().getParentDirectory().createDirectory();
     fixture.getFile().replaceWithData(oldState.getData(), oldState.getSize());
     ShiftyProcessor recipient;
     setAllLocks(recipient, false);
@@ -323,7 +324,7 @@ inline int runSixZeroTests()
     checkDefaultAndClassic(checks);
     checkSmashInProcessor(checks);
     if (checks.failures == 0)
-        std::cout << "SHIFTY 0.6.0 feature tests passed.\n";
+        std::cout << "SHIFTY 0.6.0 feature tests passed: " << checks.count << " checks.\n";
     else
         std::cerr << "SHIFTY 0.6.0 feature tests failed: " << checks.failures << " checks.\n";
     return checks.failures == 0 ? 0 : 1;

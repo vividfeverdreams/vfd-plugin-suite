@@ -878,6 +878,8 @@ void BackScratchProcessor::processBlock(juce::AudioBuffer<float>& audio, juce::M
     tempoDisplay.store(bpm);
     playingDisplay.store(playing);
     peaks[0].store(peakL); peaks[1].store(peakR);
+    heldPeaks[0].push(peakL); heldPeaks[1].push(peakR);
+    audioActivity.observe(std::max(peakL, peakR), playing, vfd::ui::monotonicMs());
     callbackSpanMs.store(static_cast<juce::uint32>(std::ceil(1000.0 * count / rate)));
     lastCallbackMs.store(juce::Time::getMillisecondCounter());
     automationEvents.clear();
@@ -1195,9 +1197,16 @@ juce::Result BackScratchProcessor::savePreset(const juce::File& file)
     if (xml == nullptr) return juce::Result::fail("The pattern is updating. Try saving again.");
     if (!file.getParentDirectory().createDirectory().wasOk() || !file.replaceWithText(xml->toString()))
         return juce::Result::fail("Couldn't save this preset. Choose a writable folder.");
+    presetSaved(xml->getStringAttribute("name"));
+    return juce::Result::ok();
+}
+
+void BackScratchProcessor::presetSaved(const juce::String& name)
+{
+    const juce::ScopedLock editGuard(editLock);
     {
         const juce::ScopedLock lock(nameLock);
-        savedName = xml->getStringAttribute("name"); namedFactory = selectedFactoryPreset();
+        savedName = name.substring(0, 80); namedFactory = selectedFactoryPreset();
         namedGenerated = isGenerated(); namedDuration = phraseDurationChoice();
         namedEdited = hasCustomPattern();
         namedMotionVersion = juce::roundToInt(rawControls[motionVersion]->load());
@@ -1205,7 +1214,6 @@ juce::Result BackScratchProcessor::savePreset(const juce::File& file)
         namedSourceBeats = rawControls[sourceBeats]->load(); namedSourceBarBeats = rawControls[sourceBarBeats]->load();
         namedSeed = isGenerated() ? generationSeed() : variationSeed();
     }
-    return juce::Result::ok();
 }
 
 juce::Result BackScratchProcessor::loadPreset(const juce::File& file)

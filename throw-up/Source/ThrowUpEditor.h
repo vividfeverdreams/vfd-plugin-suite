@@ -1,6 +1,8 @@
 #pragma once
 #include "ThrowUpProcessor.h"
+#include "ValueEditClicks.h"
 #include "VfdHostKeys.h"
+#include "VfdUiKit.h"
 #include <juce_gui_extra/juce_gui_extra.h>
 #include <array>
 #include <memory>
@@ -26,7 +28,7 @@ public:
     Page getPage() const noexcept { return page; }
 
     // Right-click on the enclosure opens the size menu. Sizes that do not fit
-    // the display (width <= user area width, height + 60 <= user area height)
+    // the display (24 px breathing room in the work area)
     // are disabled. The chosen size is saved with the project.
     static constexpr std::array<float, 4> menuScales { 0.9f, 1.0f, 1.25f, 1.5f };
     static bool scaleFits (float scale, juce::Rectangle<int> userArea);
@@ -37,10 +39,12 @@ public:
     // The preset menu is rebuilt each time it opens, so new user presets appear.
     void rebuildPresetMenu();
     void openSaveDialog();
-    // The dice key: loads a random preset the way the menu does. It draws from the
-    // bank the arrows browse (the factory folders plus the user presets, or the 0.1.5
-    // rooms while one of those is loaded) and never picks the preset already loaded.
+    // Shuffle draws a different saved item from the complete factory/USER bank.
     void loadRandomPreset();
+    // Component-driven GUI checks; no global pointer movement.
+    void pollForTesting() { timerCallback(); }
+    std::uint64_t repaintCountForTesting() const { return screenRepaints; }
+    juce::String choiceTextForTesting(const juce::String& id, double value) const { return valueText(id, value); }
 
 private:
     struct Control;
@@ -57,9 +61,11 @@ private:
     void updatePresetDisplay();
     void updateKeys();
     void stepPreset (int direction);
-    // Every preset selection (menu, arrows, dice) loads through these.
+    // Every preset selection (menu, arrows, shuffle) loads through these.
     void selectFactoryPreset (int index);
-    bool selectUserPreset (const juce::File&);
+    bool selectUserPreset (const juce::File&, bool reportFailure = false);
+    void captureUserBaseline();
+    void inputWake();
     void drawScreen (juce::Graphics&);
     void drawKnob (juce::Graphics&, Control&);
     void drawOutputKnob (juce::Graphics&, Control&);
@@ -74,6 +80,7 @@ private:
     juce::Image shell, scaledShell; // scaledShell: the enclosure at physical resolution for the current size
     juce::Typeface::Ptr normalTypeface, titleTypeface;
     std::unique_ptr<Skin> skin;
+    throwup::ui::ValueEditClicks valueEditClicks;
     std::vector<std::unique_ptr<Control>> controls;
     std::unique_ptr<PresetBox> presets;
     juce::TextButton previous { "<" }, next { ">" }, randomKey, bypass { "BYPASS" };
@@ -81,7 +88,16 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> bypassAttachment;
     std::unique_ptr<vfd::InfoButton> infoButton;
     std::unique_ptr<vfd::InfoOverlay> infoOverlay;
-    juce::TooltipWindow tooltips { this, 600 };
+    std::unique_ptr<vfd::ui::Tooltips> tooltips;
+    juce::Component::SafePointer<juce::DialogWindow> saveWindow;
+    vfd::ui::IdlePolicy idlePolicy;
+    float displayedTrigger = 0.0f;
+    std::array<bool, 4> displayedKeys {};
+    std::uint64_t previousTick = 0, lastReadout = 0, toastUntil = 0;
+    juce::String toast, baselineName;
+    std::vector<float> userBaseline;
+    juce::Label status;
+    std::uint64_t screenRepaints = 0;
     float uiScale = 1.0f, inputMeter = 0.0f, outputMeter = 0.0f;
     int inputClipHold = 0, outputClipHold = 0;
     int visiblePreset = -1;
@@ -93,8 +109,6 @@ private:
     std::unique_ptr<KeyButton> throwKey, freezeKey, safeKey, sendKey;
     std::vector<std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>> keyAttachments;
     std::vector<juce::File> userPresetFiles;
-    juce::Component::SafePointer<juce::AlertWindow> dialog; // closed with the editor
-    void showDialog (juce::AlertWindow*, std::function<void (int)> onResult);
     bool sizeReady = false;
     juce::File browsedUserPreset;
     std::unique_ptr<VisibilityWatcher> visibilityWatcher;

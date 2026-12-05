@@ -4,6 +4,7 @@
 #include "FinishConsole.h"
 #include "CompatibilityFixtures.h"
 #include "FinishBenchmark.h"
+#include "SuiteGuiTests.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -141,8 +142,14 @@ bool smokeTestVst3 (const juce::String& path)
 
 bool renderEditor (const juce::String& path)
 {
-    juce::MessageManager::getInstance();
     const auto presetRoot = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("YOI-BOI-ui-" + juce::Uuid().toString());
+    const auto bounceFolder = presetRoot.getSiblingFile (presetRoot.getFileName() + "-bounces");
+    struct Cleanup
+    {
+        juce::File presets, bounces;
+        ~Cleanup() { presets.deleteRecursively(); bounces.deleteRecursively(); }
+    } cleanup { presetRoot, bounceFolder }; // outlives the editor and bounce worker on every return path
+    if (juce::File (path).getParentDirectory().createDirectory().failed()) return false;
     yoiboi::YoiBoiProcessor synth (presetRoot);
     auto callbacks = synth.makeEditorCallbacks();
     for (const auto& item : callbacks.listPresets())
@@ -170,15 +177,16 @@ bool renderEditor (const juce::String& path)
         editor->paintEntireComponent (graphics, true);
         auto stream = juce::File (destination).createOutputStream();
         if (stream == nullptr) return false;
-        stream->setPosition (0);
+        if (! stream->setPosition (0)) return false;
         if (stream->truncate().failed()) return false;
         juce::PNGImageFormat png;
         return png.writeImageToStream (image, *stream);
     };
-    const auto findTab = [&] (const auto& self, juce::Component* parent, const juce::String& name) -> juce::TextButton*
+    const auto findTab = [&] (const auto& self, juce::Component* parent, const juce::String& name) -> juce::Button*
     {
-        if (auto* button = dynamic_cast<juce::TextButton*> (parent))
-            if (button->getButtonText() == name) return button;
+        if (parent == nullptr) return nullptr;
+        if (auto* button = dynamic_cast<juce::Button*> (parent))
+            if (button->getButtonText() == name || button->getTitle() == name || button->getName() == name) return button;
         for (auto* child : parent->getChildren())
             if (auto* button = self (self, child, name)) return button;
         return nullptr;
@@ -188,18 +196,20 @@ bool renderEditor (const juce::String& path)
     const auto findComponent = [&] (const auto& self, juce::Component* root,
                                    const juce::String& name) -> juce::Component*
     {
+        if (root == nullptr) return nullptr;
         if (root->getName() == name) return root;
         for (auto* child : root->getChildren())
             if (auto* match = self(self, child, name)) return match;
         return nullptr;
     };
-    auto* info = dynamic_cast<juce::Button*>(findComponent(findComponent, editor.get(), "INFO"));
-    auto* page = findComponent(findComponent, editor.get(), "VFD Info Page");
+    juce::Component::SafePointer<juce::Button> info = dynamic_cast<juce::Button*>(findComponent(findComponent, editor.get(), "INFO"));
+    juce::Component::SafePointer<juce::Component> page = findComponent(findComponent, editor.get(), "VFD Info Page");
     if (!info || !info->onClick || !page || page->isVisible()) return false;
-    info->onClick();
-    if (!page->isVisible() || !save(file.getSiblingFile(file.getFileNameWithoutExtension()
+    const auto openInfo = info->onClick;
+    openInfo();
+    if (!page || !page->isVisible() || !save(file.getSiblingFile(file.getFileNameWithoutExtension()
                     + "-info.png").getFullPathName())) return false;
-    if (!page->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)) || page->isVisible()) return false;
+    if (!page->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)) || !page || page->isVisible()) return false;
     const auto pump = []
     {
         for (int i = 0; i < 6; ++i) { juce::Timer::callPendingTimersSynchronously(); juce::Thread::sleep (12); }
@@ -213,15 +223,16 @@ bool renderEditor (const juce::String& path)
     {
         auto* tab = findTab (findTab, editor.get(), name);
         if (tab == nullptr || ! tab->onClick) return false;
-        tab->onClick();
+        const auto action = tab->onClick;
+        action();
         return true;
     };
     for (const auto* name : { "SHAPE", "MOD", "LIBRARY" })
         if (! clickTab (name) || ! shot (juce::String (name).toLowerCase())) return false;
     // Bounce eight variations into a temporary folder and show the tiles.
-    const auto bounceFolder = presetRoot.getSiblingFile (presetRoot.getFileName() + "-bounces");
     if (! callbacks.startBounce (8, false, bounceFolder)) return false;
     for (int wait = 0; wait < 600 && callbacks.bounceInfo().running; ++wait) juce::Thread::sleep (50);
+    if (callbacks.bounceInfo().running) return false;
     if (! clickTab ("BOUNCES") || ! shot ("library-bounces")) return false;
     // An original (engine 3) sound: MOD disabled with its notice; the nine vowels give way to five.
     callbacks.loadPreset ("factory:0");
@@ -236,25 +247,23 @@ bool renderEditor (const juce::String& path)
         editor->setSize(juce::roundToInt(1055 * scale), juce::roundToInt(717 * scale));
         if (! shot (juce::String (juce::roundToInt (scale * 100)))) return false;
     }
-    // Random preset: a random pick, then the die under the pointer and pressed beside the name, under the
-    // pointer in the Library, and disabled there when the view (no Favorites yet) is empty.
+    // Shared saved-preset shuffle, including its held cap and an empty Library
+    // view. Existing shot suffixes are retained for before/after comparisons.
     editor->setSize (1055, 717);
     const auto dieIn = [&] (juce::Button::ButtonState state)
     {
-        auto* die = findTab (findTab, editor.get(), "RANDOM");
+        auto* die = findTab (findTab, editor.get(), "Random preset");
         if (die == nullptr || ! die->isVisible()) return false;
         die->setState (state);
         return true;
     };
-    if (auto* die = findTab (findTab, editor.get(), "RANDOM"); die == nullptr || ! die->onClick) return false;
-    else die->onClick();
+    if (! clickTab ("Random preset")) return false;
     if (! dieIn (juce::Button::buttonOver) || ! shot ("random")) return false;
     if (! dieIn (juce::Button::buttonDown) || ! shot ("random-down")) return false;
     if (! clickTab ("LIBRARY") || ! clickTab ("SOUNDS") || ! dieIn (juce::Button::buttonOver) || ! shot ("library-random")) return false;
     if (! clickTab ("FAVORITES") || ! dieIn (juce::Button::buttonNormal) || ! shot ("library-random-empty")) return false;
     editor.reset();
-    presetRoot.deleteRecursively();
-    bounceFolder.deleteRecursively();
+    synth.releaseResources();
     return true;
 }
 } // namespace
@@ -278,7 +287,8 @@ int main (int argc, char* argv[])
         return yoiboi::finishCandidates (juce::File (juce::String::fromUTF8 (argv[2]))) ? 0 : 1;
     if (argc >= 4 && juce::String::fromUTF8(argv[1]) == "--bench-finish")
         return yoiboi::benchmarkFinish (juce::String::fromUTF8(argv[2]), juce::String::fromUTF8(argv[3])) ? 0 : 1;
-    if (argc >= 2 && juce::String::fromUTF8(argv[1]) == "--check-core")
+    if ((argc >= 2 && juce::String::fromUTF8(argv[1]) == "--check-core")
+        || (argc >= 2 && juce::String::fromUTF8(argv[1]) == "--check-suite-console"))
     {
         // These three files have no editor/window constructors. Keep the
         // allow-list explicit: the general category includes GUI tests.
@@ -286,7 +296,8 @@ int main (int argc, char* argv[])
         for (auto* test : juce::UnitTest::getAllTests())
             if (test->getName() == "YOI-BOI instrument integration"
                 || test->getName() == "YOI-BOI patch state and randomization"
-                || test->getName() == "YOI-BOI saved engine compatibility") selected.add (test);
+                || test->getName() == "YOI-BOI saved engine compatibility"
+                || (juce::String::fromUTF8(argv[1]) == "--check-suite-console" && test->getName() == "YOI-BOI phase-2 console policies")) selected.add (test);
         juce::UnitTestRunner runner; runner.setAssertOnFailure (false); runner.runTests (selected, 12345);
         int failures = 0, passes = 0;
         for (int i = 0; i < runner.getNumResults(); ++i)
@@ -296,7 +307,7 @@ int main (int argc, char* argv[])
             for (const auto& message : result->messages) std::cout << "  " << message << '\n';
         }
         std::cout << "CORE " << passes << " passed, " << failures << " failed\n";
-        return selected.size() == 3 && failures == 0 ? 0 : 1;
+        return selected.size() == (juce::String::fromUTF8(argv[1]) == "--check-suite-console" ? 4 : 3) && failures == 0 ? 0 : 1;
     }
     if (argc >= 2 && juce::String::fromUTF8(argv[1]) == "--check-finish")
         return yoiboi::checkFinishDSP() ? 0 : 1;
@@ -315,8 +326,24 @@ int main (int argc, char* argv[])
                                                juce::String::fromUTF8(argv[3])) ? 0 : 1;
     if (argc >= 3 && juce::String::fromUTF8(argv[1]) == "--render-demos")
         return yoiboi::renderFactoryDemos (juce::File (juce::String::fromUTF8 (argv[2]))) ? 0 : 1;
+    // All routes below create editors/windows. Keep JUCE alive for the entire
+    // runner and asynchronous GUI cleanup, rather than shutting it down in an
+    // individual UnitTest. Console routes above never initialise the GUI.
+    juce::ScopedJuceInitialiser_GUI initialise;
     if (argc >= 3 && juce::String::fromUTF8(argv[1]) == "--render-ui")
         return renderEditor(juce::String::fromUTF8(argv[2])) ? 0 : 1;
+    if (argc >= 3 && juce::String::fromUTF8(argv[1]) == "--snapshot-audit")
+        return yoiboi::snapshotSuiteAudit(juce::File(juce::String::fromUTF8(argv[2]))) ? 0 : 1;
+    if (argc >= 2 && juce::String::fromUTF8(argv[1]) == "--ui-audit")
+    {
+        juce::UnitTestRunner audit; audit.setAssertOnFailure(false);
+        audit.runTestsInCategory("YOI-BOI UI audit", 20261117);
+        int passes=0, failures=0;
+        for (int i=0;i<audit.getNumResults();++i) { const auto* result=audit.getResult(i); passes+=result->passes; failures+=result->failures;
+            for(const auto& message:result->messages)std::cout<<message<<'\n'; }
+        std::cout<<"UI AUDIT "<<passes<<" passed, "<<failures<<" failed\n";
+        return audit.getNumResults()>0 && failures==0 ? 0 : 1;
+    }
     // --host-keys: the editor in an off-screen window, keys and clicks sent the way a host sends them.
     const bool hostKeysOnly = argc >= 2 && juce::String::fromUTF8 (argv[1]) == "--host-keys";
     juce::UnitTestRunner runner;

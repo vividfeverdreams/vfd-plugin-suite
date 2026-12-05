@@ -1,4 +1,5 @@
 #include "ShiftyProcessor.h"
+#include "VfdPresetFiles.h"
 #include "../UI/ShiftyEditor.h"
 
 #include <cmath>
@@ -348,6 +349,16 @@ void ShiftyProcessor::processAudio(juce::AudioBuffer<float>& buffer, bool forceB
     for (int c = 0; c < channels; ++c)
         outputPeaks[(size_t)c].store(buffer.getMagnitude(c, 0, n), std::memory_order_relaxed);
     if (channels == 1) outputPeaks[1].store(outputPeaks[0].load(), std::memory_order_relaxed);
+    float displayPeak = 0.0f;
+    for (int c = 0; c < 2; ++c) {
+        const auto peak = outputPeaks[(size_t)c].load(std::memory_order_relaxed);
+        outputPeakHolds[(size_t)c].push(peak);
+        displayPeak = juce::jmax(displayPeak, peak);
+    }
+    bool hostPlaying = false;
+    if (auto* head = getPlayHead())
+        if (const auto position = head->getPosition()) hostPlaying = position->getIsPlaying();
+    audioActivity.observe(displayPeak, hostPlaying, vfd::ui::monotonicMs());
     updateSpectrum(buffer, true);
     publishDisplay(runMode, runLowLatency);
 }
@@ -901,7 +912,11 @@ void ShiftyProcessor::randomizeParameters()
         if ((locks & lockBit(i)) != 0) continue;
         setParameterAsGesture(ids[i], values[i]);
     }
-    setPresetName("Random Variation");
+    // Names have their own counter; they consume none of the sound generator's random draws.
+    static std::atomic<unsigned> serial { 0 };
+    const auto n = serial.fetch_add(1, std::memory_order_relaxed);
+    static const char* names[] { "Neon Drift", "Glass Tide", "Velvet Orbit", "Night Bloom", "Silver Echo", "Lime Haze" };
+    setPresetName(juce::String::fromUTF8("NEW · ") + names[n % 6] + " " + juce::String(n / 6 + 1));
     endUndoableEdit("Randomize SHIFTY");
 }
 
@@ -1049,21 +1064,45 @@ juce::File ShiftyProcessor::userPresetDirectory() const
     return presetDirectory();
 }
 
-void ShiftyProcessor::saveUserPreset(const juce::String& name, const juce::String& folder)
+juce::File ShiftyProcessor::userPresetFile(const juce::String& name, const juce::String& folder) const
 {
     const auto legal = juce::File::createLegalFileName(name.trim());
-    if (legal.isEmpty()) return;
-    migrateLegacyPresetsOnce();
-    // One folder level inside the preset folder: no path separators, and no
-    // leading dots (".." would climb out; ".name" would be hidden).
     auto legalFolder = juce::File::createLegalFileName(folder.trim());
     while (legalFolder.startsWithChar('.')) legalFolder = legalFolder.substring(1).trimStart();
-    auto dir = legalFolder.isEmpty() ? presetDirectory() : presetDirectory().getChildFile(legalFolder);
-    if (dir.createDirectory().failed()) return;
+    return (legalFolder.isEmpty() ? presetDirectory() : presetDirectory().getChildFile(legalFolder))
+        .getChildFile(legal + ".shifty");
+}
+
+juce::MemoryBlock ShiftyProcessor::userPresetBytes(const juce::String& name, const juce::String& folder)
+{
+    juce::MemoryBlock original, bytes;
+    getStateInformation(original);
+    if (auto xml = getXmlFromBinary(original.getData(), (int)original.getSize())) {
+        auto tree = juce::ValueTree::fromXml(*xml);
+        tree.setProperty("presetName", name.trim(), nullptr);
+        auto legalFolder = juce::File::createLegalFileName(folder.trim());
+        while (legalFolder.startsWithChar('.')) legalFolder = legalFolder.substring(1).trimStart();
+        tree.setProperty("presetFolder", legalFolder.isEmpty() ? juce::String("User") : "User/" + legalFolder, nullptr);
+        if (auto saved = tree.createXml()) copyXmlToBinary(*saved, bytes);
+    }
+    return bytes;
+}
+
+void ShiftyProcessor::completePresetSave(const juce::String& name, const juce::String& folder)
+{
+    auto legalFolder = juce::File::createLegalFileName(folder.trim());
+    while (legalFolder.startsWithChar('.')) legalFolder = legalFolder.substring(1).trimStart();
     assignPresetName(name.trim(), legalFolder.isEmpty() ? juce::String("User") : "User/" + legalFolder);
-    juce::MemoryBlock block;
-    getStateInformation(block);
-    dir.getChildFile(legal + ".shifty").replaceWithData(block.getData(), block.getSize());
+}
+
+juce::Result ShiftyProcessor::saveUserPreset(const juce::String& name, const juce::String& folder, bool replace)
+{
+    if (juce::File::createLegalFileName(name.trim()).isEmpty()) return juce::Result::fail("Enter a preset name.");
+    migrateLegacyPresetsOnce();
+    const auto result = vfd::ui::writePresetVerified(userPresetFile(name, folder), userPresetBytes(name, folder), replace);
+    if (!result.ok) return juce::Result::fail(juce::String::fromUTF8(result.reason.c_str()));
+    completePresetSave(name, folder);
+    return juce::Result::ok();
 }
 
 bool ShiftyProcessor::loadUserPreset(const juce::File& file)

@@ -3,6 +3,7 @@
 #include "InteractionTests.h"
 #include "GridEditorInteractionTests.h"
 #include "ProcessorTests.h"
+#include "PresetRowLayoutTests.h"
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <algorithm>
 #include <iostream>
@@ -90,10 +91,10 @@ inline void checkPerformPage()
     check(!processor.slotFilled(2), "undo empties the slot again");
     processor.redoPatternEdit();
     check(processor.slotFilled(2), "redo fills it again");
-    // Choice keys open a real menu inside the editor.
+    // Choice keys open a real top-level native menu.
     click(*editor, Control::every);
     auto* popup = juce::Component::getCurrentlyModalComponent();
-    check(popup != nullptr && editor->isParentOf(popup), "PLAY opens its menu inside the editor");
+    check(popup != nullptr && popup->getParentComponent() == nullptr, "PLAY opens a free-floating native menu");
     editor->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
     gridEditorInteractionTests::pumpMessagesUntil([] { return juce::Component::getCurrentlyModalComponent() == nullptr; });
     editor->showSlotMenu(3);
@@ -143,7 +144,7 @@ inline void checkSizeMenu()
     BackScratchProcessor restored;
     restored.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
     check(juce::approximatelyEqual(restored.editorScale(), 1.25f), "the size is saved with the project as editorScale");
-    // A 1920 x 1080 display's user area: 90% and 100% fit with 60 px to spare, 125% and 150% do not.
+    // A 1920 x 1080 display's work area: 90% and 100% fit, 125% and 150% do not.
     const juce::Rectangle<float> desktop(0, 0, 1920, 1050);
     check(BackScratchEditor::sizeFits(0.9f, desktop) && BackScratchEditor::sizeFits(1.0f, desktop)
               && !BackScratchEditor::sizeFits(1.25f, desktop) && !BackScratchEditor::sizeFits(1.5f, desktop),
@@ -268,19 +269,13 @@ inline void checkPresets()
     BackScratchProcessor::setUserPresetRootForTesting({});
 }
 
-// The random preset key (0.11.2): a third key in the preset arrows' row. It
+// The shuffle key (S-2/S-3): part of the shared name/shuffle/arrows/SAVE row. It
 // loads one of the browser's presets (factory or user; the browser has no
 // filter) through the same path as a menu pick, never the one on screen.
 inline void checkRandomPreset()
 {
     const auto random = BackScratchEditor::controlBounds(Control::randomPreset);
-    const auto previous = BackScratchEditor::controlBounds(Control::previous);
-    const auto next = BackScratchEditor::controlBounds(Control::next);
-    check(random.withX(previous.getX()) == previous
-              && juce::approximatelyEqual(previous.getX() - random.getRight(), next.getX() - previous.getRight()),
-          "the random key has the preset arrows' size, baseline and spacing");
-    check(BackScratchEditor::controlBounds(Control::presets).getRight() < random.getX(),
-          "the preset name field ends before the keys");
+    presetRowLayoutTests::run([](bool ok, const char* message) { check(ok, message); });
 
     // Three user presets: two in a folder (one renamed after saving, so it
     // still carries its old name), one loose in the root ("Unfiled").
@@ -458,7 +453,12 @@ inline void renderFeatureScreens(const juce::File& directory)
         BackScratchEditor editor(processor);
         editor.setVisible(true);
         interact(editor, processor);
-        gridEditorInteractionTests::pumpMenuCallbacks();
+        // A background CLI process loses popups on JUCE's focus timer. Check
+        // immediately, pumping only until the menu first exists.
+        if (juce::String(name).contains("menu"))
+            check(gridEditorInteractionTests::pumpMessagesUntil([] {
+                return juce::Component::getCurrentlyModalComponent() != nullptr;
+            }), "feature dropdown screenshot contains the actual open menu");
         save(editor, name);
         editor.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey));
         gridEditorInteractionTests::pumpMessagesUntil([] { return juce::Component::getCurrentlyModalComponent() == nullptr; });

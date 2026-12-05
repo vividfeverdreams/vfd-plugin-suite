@@ -148,7 +148,7 @@ void testInterface(const juce::File& shots)
         vfd::InfoButton key(theme, face);
         key.setBounds(0, 0, 96, 38);
         vfd::InfoOverlay page(name, theme, static_cast<const char*>(logo.getData()), logo.getSize(), face);
-        page.setBounds(0, 0, 518, 691);
+        page.setEditorBounds({0, 0, 518, 691}, {518, 691});
         page.open(&key);
         auto* button = dynamic_cast<juce::Button*>(findNamed(page, "Suite update"));
         check(button != nullptr && button->isShowing() == false && button->getParentComponent() != nullptr
@@ -170,13 +170,13 @@ void testInterface(const juce::File& shots)
         if (shots != juce::File()) save(key.createComponentSnapshot(key.getLocalBounds(), true, 4.0f), shots.getChildFile(name + "-info-key-update.png"));
         service->showStageForTesting(Service::Stage::downloading, "Downloading the installer. Keep this window open.", 0.42f);
         service->dispatchPendingMessages();
-        check(button->getButtonText() == "DOWNLOADING 42%", name + ": shows download progress");
+        check(button->getButtonText() == "DOWNLOADING 42%" && !button->isEnabled(), name + ": shows download progress");
         shot("downloading");
         service->showStageForTesting(Service::Stage::opened, "The installer is open. Quit your DAW, click Install, then reopen your project.");
         shot("opened");
         service->showStageForTesting(Service::Stage::failed, "The download doesn't match the release's checksum, so it wasn't opened.", 0, true);
         service->dispatchPendingMessages();
-        check(button->getButtonText() == "OPEN RELEASES PAGE", name + ": a failed install offers the releases page");
+        check(button->getButtonText() == "OPEN RELEASES PAGE" && button->isEnabled() && button->getTooltip().contains("checksum"), name + ": a failed install offers the releases page");
         shot("failed");
         Release older = newer;
         older.version = "1.0.0";
@@ -285,6 +285,7 @@ void testHostKeys()
     check(hostKeyFailures == 0, "host keys: the shared helper keeps only the arrows and text fields");
     check(editor.clicks == 1, "host keys: Return after clicking a button doesn't press it again (clicks " + juce::String(editor.clicks) + ")");
 }
+#include "UiGuiTests.h"
 } // namespace
 
 int main(int argc, char** argv)
@@ -296,6 +297,12 @@ int main(int argc, char** argv)
     if (const int at = args.indexOf("--shots"); at >= 0 && at + 1 < args.size()) {
         shots = juce::File(args[at + 1]);
         shots.createDirectory();
+    }
+    if (args.contains("--ui-kit") || args.contains("--ui-kit-native")) {
+        if (args.contains("--ui-kit")) testUiKit(shots);
+        if (args.contains("--ui-kit-native")) testUiKitNative(shots);
+        std::cout << (failures == 0 ? "ALL PASSED" : juce::String(failures) + " FAILED") << '\n';
+        return failures == 0 ? 0 : 1;
     }
     testLogic();
     testInterface(shots);

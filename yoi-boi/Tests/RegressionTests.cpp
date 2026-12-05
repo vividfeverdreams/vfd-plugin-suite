@@ -397,9 +397,10 @@ public:
 
             juce::Thread::sleep (25);
             setParameter (second, "mouth", .77f);
-            expect (secondCallbacks.savePreset ("Shared Yoi"));
+            expect (!secondCallbacks.savePreset ("Shared Yoi"));
+            expect (secondCallbacks.presetSaveBackend({}).writeAndVerify("Shared Yoi", true).ok);
             expectEquals (directory.path.findChildFiles (juce::File::findFiles, false, "*.xml").size(), 1,
-                          "Saving an existing name replaces that file instead of adding a (2) copy");
+                          "Explicit Replace updates that file instead of adding a (2) copy");
             firstCallbacks.rescanPresets();
             const auto items = firstCallbacks.listPresets();
             expectEquals (countUserPresetsNamed (items, "Shared Yoi"), 1);
@@ -445,6 +446,8 @@ public:
             RegressionPresetDirectory directory;
             YoiBoiProcessor synth (directory.path);
             std::unique_ptr<juce::AudioProcessorEditor> editor (synth.createEditor());
+            expect (editor != nullptr, "The processor creates an editor");
+            if (editor == nullptr) return;
             juce::KeyboardFocusTraverser traverser;
             const auto focusable = traverser.getAllComponents (editor.get());
             const auto check = [&] (juce::Component* control, const juce::String& title)
@@ -472,7 +475,7 @@ public:
             if (auto* search = findNamed<juce::TextEditor> (*editor, "Search sounds"))
                 expect (search->getWantsKeyboardFocus() && search->getMouseClickGrabsKeyboardFocus(), "A click on search lets you type");
 
-            // The scroll wheel still needs a click first, without taking focus.
+            // S-8 keeps the wheel disabled, including after a click.
             if (auto* mouth = findNamed<juce::Slider> (*editor, "MOUTH"))
             {
                 auto source = juce::Desktop::getInstance().getMainMouseSource();
@@ -495,8 +498,8 @@ public:
                 mouth->mouseUp (event (left, start + juce::RelativeTime::milliseconds (20)));
                 expect (! mouth->hasKeyboardFocus (true));
                 mouth->mouseWheelMove (event ({}, start + juce::RelativeTime::milliseconds (30)), wheel);
-                expect (std::abs (parameterValue (synth, "mouth") - before) > .0001f,
-                        "After a click the wheel adjusts the knob");
+                expectWithinAbsoluteError (parameterValue (synth, "mouth"), before, .0001f,
+                                           "After a click the wheel still cannot adjust the knob");
             }
         }
 
@@ -505,6 +508,8 @@ public:
             RegressionPresetDirectory directory;
             YoiBoiProcessor synth (directory.path);
             std::unique_ptr<juce::AudioProcessorEditor> editor (synth.createEditor());
+            expect (editor != nullptr, "The processor creates an editor");
+            if (editor == nullptr) return;
             pumpTimers();
             auto* length = findNamed<juce::Slider> (*editor, "LENGTH");
             expect (length != nullptr);
