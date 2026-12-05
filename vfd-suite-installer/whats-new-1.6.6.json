@@ -1,0 +1,48 @@
+{
+  "YOI-BOI": [
+    "The MOD page only shows the fields that do something in the mode you're in.",
+    "Library: readable names and folders, with the full name on hover.",
+    "A preset row (menu, previous, next, SAVE) sits on every page.",
+    "SAVE never loses what you typed and never quietly overwrites a preset.",
+    "Preset folders with Japanese, Chinese, Korean or emoji names save correctly on Windows.",
+    "Your projects and saved presets open and sound exactly as before."
+  ],
+  "THROW-UP": [
+    "Typing '1.2 s' sets 1.2 seconds, not 1.2 ms.",
+    "Choice settings open a menu instead of acting like sliders.",
+    "PRE SYNC and SYNC show Off instead of a bare 'ms'.",
+    "The preset menu opens every time you click it.",
+    "SAVE never loses what you typed and never quietly overwrites a preset.",
+    "Your projects and saved presets open and sound exactly as before."
+  ],
+  "BACK-SCRATCH": [
+    "The undo and redo icons stay readable when they are unavailable.",
+    "A shorter RANDOMIZE flash, and the waiting lamp stays steady instead of blinking.",
+    "SAVE never loses what you typed and never quietly overwrites a preset.",
+    "Preset folders with Japanese, Chinese, Korean or emoji names save correctly on Windows.",
+    "Your projects and saved presets open and sound exactly as before."
+  ],
+  "SHIFTY": [
+    "The full preset row is on every page.",
+    "An empty preset list says why and what to do.",
+    "The smudgy blotches behind the screen widgets are gone.",
+    "NEW names its preset like 'NEW · Neon Drift 1' instead of 'Random Variation'.",
+    "SAVE never loses what you typed and never quietly overwrites a preset.",
+    "Your projects and saved presets open and sound exactly as before."
+  ],
+  "ENERGY HARVESTER": [
+    "SETUP opens on the screen instead of covering HARVEST.",
+    "The lights stop pretending the tape runs when nothing is playing.",
+    "No more expanding ring on every landing.",
+    "Presets in subfolders are found, and loose ones show under Unfiled.",
+    "SAVE never loses what you typed and never quietly overwrites a preset.",
+    "Your projects and saved presets open and sound exactly as before."
+  ],
+  "STUTTER-STEP": [
+    "UNDO and REDO for pattern edits and NEW GROOVE.",
+    "The preset arrows, shuffle and menu are locked while you're naming a save.",
+    "Grooves saved in subfolders of your USER folder are found.",
+    "SAVE never loses what you typed and never quietly overwrites a preset.",
+    "Your projects and grooves open and sound exactly as before."
+  ]
+}

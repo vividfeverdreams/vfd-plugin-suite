@@ -1,18 +1,17 @@
-VIVID FEVER DREAMS SUITE 1.6.5 - BETA INSTALL
+VIVID FEVER DREAMS SUITE 1.6.6 - BETA INSTALL
 
-Includes YOI-BOI 0.3.0, THROW-UP 0.2.5, BACK-SCRATCH 0.11.5,
-SHIFTY 0.6.1, ENERGY HARVESTER 0.4.4, and STUTTER-STEP 0.5.1.
+Includes YOI-BOI 0.3.1, THROW-UP 0.2.6, BACK-SCRATCH 0.11.6,
+SHIFTY 0.6.2, ENERGY HARVESTER 0.4.5, and STUTTER-STEP 0.5.2.
 
-NEW IN 1.6.5
-YOI-BOI 0.3.0: louder and thicker out of the box. A built-in finisher
-(OTT-style compression into a clipper) brings every sound to about
--10 LUFS, and on the current engine the sub plays at the note you
-hold instead of an octave down. No new knobs. Old projects open and
-sound exactly as before.
-New eye icons for THROW-UP, BACK-SCRATCH, SHIFTY and STUTTER-STEP.
-Also new since 1.6.3: SHIFTY's four DRIVE characters and SMASH,
-STUTTER-STEP's GATE | SLAP, NUDGE, DOTTED | TRIPLET and 32 new
-grooves, and YOI-BOI's Release on the MOD page.
+NEW IN 1.6.6
+Fixes and cleaner screens across all six plug-ins. SAVE never loses
+what you typed and never quietly overwrites a preset. Preset folders
+with Japanese, Chinese, Korean or emoji names save correctly in
+YOI-BOI and BACK-SCRATCH on Windows. THROW-UP's preset menu opens
+every time, and typing '1.2 s' sets seconds. STUTTER-STEP gets UNDO
+and REDO for pattern edits. Updates are checked against a checksum
+before they install.
+Your projects and saved presets open and sound exactly as before.
 Already on 1.6.0 or later? Open any plug-in's INFO page and click
 INSTALL.
 Every plug-in comes as a VST3 and as an Audio Unit (AU) on the Mac,
